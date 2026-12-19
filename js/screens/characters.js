@@ -1,10 +1,12 @@
 /**
  * HeroSummoner — Screen 1: Character List
  */
+import { portraitTypes } from '../games.js';
 import { DB }  from '../db.js';
-import { el, toast, hpClass, initials, classColor, confirm } from '../utils.js';
-// 2026-09-27 (ТЗ v0.24/v0.29): экспорт PDF/JSON и импорт убраны из хаба до перепроектирования (ТЗ, раздел 6, п. 9).
+import { el, toast, hpClass, initials, classColor, confirm, downloadBlob, heroExportFilename } from '../utils.js';
+// MVP: JSON import/export restored; PDF remains out of scope.
 import { legacyView } from '../character.js';
+import { projectGame } from '../games.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -38,7 +40,7 @@ function applyFilters(chars) {
   // Tab filter
   switch (_currentFilter) {
     case 'fav':     return result.filter(c => c.favorite);
-    case 'active':  return result.filter(c => c.status === 'active' && !c.favorite);
+    case 'active':  return result.filter(c => c.status === 'active');
     case 'dead':    return result.filter(c => c.status === 'dead');
     case 'archive': return result.filter(c => c.status === 'archive' || c.status === 'draft');
     default:        return result.filter(c => c.status !== 'archive' && c.status !== 'draft');
@@ -62,7 +64,8 @@ function buildCard(char, router) {
   const isDead  = char.status === 'dead';
   const isDraft = char.status === 'draft';
   const isFav   = char.favorite;
-  const v       = legacyView(char);   // model v1 → display names, level, hp (js/character.js)
+  const first = char.games?.[0];
+  const v       = legacyView(first ? projectGame(char,first) : char);   // model v1 → display names, level, hp (js/character.js)
   const color   = classColor(v.class);
   const hpBadge = isDead ? 'hp-dead' : hpClass(v.hp, v.maxHp);
   const hpLabel = isDead
@@ -119,7 +122,7 @@ function buildCard(char, router) {
   const card = el('div', {
     class: `char-card${isDead ? ' is-dead' : ''}${isDraft ? ' is-draft' : ''}`,
     style: `--card-accent: ${color}`,
-    onClick: () => router.navigate(isDraft ? `/edit/${char.id}` : `/sheet/${char.id}`),
+    onClick: () => router.navigate(isDraft ? `/edit/${char.id}` : `/games/${char.id}`),
   },
     portrait,
     el('div', { class: 'card-info' },
@@ -130,11 +133,12 @@ function buildCard(char, router) {
       ),
       el('div', { class: 'card-race' }, v.race || ''),
       el('div', { class: 'card-background' }, v.background || ''),
+      !isDraft ? el('div',{class:'card-background'}, `Игр: ${char.games?.length||0}`) : null,
     ),
     el('div', { class: 'card-actions' },
-      el('button', { class: 'card-action action-open', 'data-tip': isDraft ? 'Редактировать' : 'Открыть',
-        onClick: e => { e.stopPropagation(); router.navigate(isDraft ? `/edit/${char.id}` : `/sheet/${char.id}`); },
-      }, isDraft ? '✎' : '▶', el('span', {}, isDraft ? 'Редактировать' : 'Открыть')),
+      el('button', { class: 'card-action action-open', 'data-tip': isDraft ? 'Редактировать' : 'Игры',
+        onClick: e => { e.stopPropagation(); router.navigate(isDraft ? `/edit/${char.id}` : `/games/${char.id}`); },
+      }, isDraft ? '✎' : '▶', el('span', {}, isDraft ? 'Редактировать' : 'Игры')),
       el('button', { class: 'card-action action-del', 'data-tip': 'Удалить',
         onClick: async e => {
           e.stopPropagation();
@@ -266,6 +270,9 @@ export async function renderCharacters(container, router) {
       el('button', { class: 'btn btn-primary btn-sm',
         onClick: () => router.navigate('/create'),
       }, '＋ Создать'),
+      el('a',{class:'btn btn-ghost btn-sm', href:'#/catalog'}, 'Справочник'),
+      el('button',{class:'btn btn-ghost btn-sm', onClick:()=>importDialog(container,router)}, 'Импорт'),
+      el('button',{class:'btn btn-ghost btn-sm', onClick:()=>download(null,null,'herosummoner-all.json')},'Экспорт JSON'),
     );
   }
 
@@ -385,4 +392,62 @@ function buildAttributionBtn() {
     document.body.append(overlay);
   });
   return btn;
+}
+
+
+const btn=(label,fn,primary=false)=>{
+  // Hold asynchronous actions until their transaction finishes. A double-click
+  // must not create two game branches, import twice, or repeat destructive actions.
+  const button=el('button',{type:'button',class:`btn ${primary?'btn-primary':'btn-ghost'} btn-sm`,onClick:async e=>{
+    if(button.disabled)return;
+    button.disabled=true;
+    try{await fn(e);}catch(error){failure(error);}finally{button.disabled=false;}
+  }},label);
+  return button;
+};
+function formDialog(title){
+  const d=el('dialog',{style:'width:min(460px,calc(100% - 24px));padding:20px;border:1px solid var(--border,#374151);border-radius:12px;background:var(--surface,#171b26);color:var(--text-primary,#fff)'});
+  d.append(el('h2',{},title));document.body.append(d);d.addEventListener('close',()=>d.remove(),{once:true});d.showModal();return d;
+}
+function field(label,input){return el('label',{style:'display:grid;gap:4px;margin:12px 0'},el('span',{},label),input);}
+function txt(value='',placeholder=''){return el('input',{type:'text',value,placeholder,maxlength:200,style:'width:100%;padding:8px;box-sizing:border-box'});}
+function select(options,value){const s=el('select',{style:'width:100%;padding:8px'});for(const [v,t] of options)s.append(el('option',{value:v},t));s.value=value;return s;}
+function actionRow(...buttons){return el('div',{style:'display:flex;flex-wrap:wrap;gap:8px;margin:12px 0'},...buttons);}
+function failure(e){toast(e?.message||String(e),'error');}
+async function download(id,gameId,file){try{downloadBlob(await DB.exportJSON(id,gameId),file);}catch(e){failure(e);}}
+function importDialog(container,router){
+  const d=formDialog('Импорт JSON');const file=el('input',{type:'file',accept:'.json,application/json'});
+  d.append(el('p',{},'Существующие персонажи не будут перезаписаны: совпадающие ID импортируются как независимые копии. Импортируются только корректные файлы HeroSummoner.'),field('Файл',file), actionRow(btn('Отмена',()=>d.close()),btn('Импортировать',async()=>{try{if(!file.files[0])throw Error('Выберите файл.');if(file.files[0].size>50*1024*1024)throw Error('Максимальный объём файла — 50 МБ.');const json=await file.files[0].text();let n;
+    try { n=await DB.importJSON(json); } catch(e) {
+      if(e.name!=='UnsupportedPortrait') throw e;
+      if(!window.confirm(e.message+' Пропустить неподдерживаемые портреты и восстановить всех персонажей?')) return;
+      n=await DB.importJSON(json,{skipPortraits:true});
+    }d.close();toast(`Импортировано: ${n}`,'success');_currentFilter='all';await renderCharacters(container,router);}catch(e){failure(e);}},true)));
+}
+function gameDialog(char,refresh,router,game){
+  const d=formDialog(game?'Редактировать игру':'Новая игра'),name=txt(game?.name||'','Название игры'),type=select([['campaign','Кампания'],['oneshot','Ваншот']],game?.type||'campaign');
+  d.append(field('Название',name),field('Тип игры',type));if(!game){d.append(el('p',{},'Новая игра начинается с 1-го уровня. Повышайте уровень по вехам в игровом листе.'));}
+  d.append(actionRow(btn('Отмена',()=>d.close()),btn(game?'Сохранить':'Создать',async()=>{try{if(!name.value.trim())throw Error('Введите название.');if(game){await DB.renameGame(char.id,game.id,name.value,type.value);d.close();refresh();}else{const g=await DB.createGame(char.id,{name:name.value,type:type.value,advancement:'milestone'});d.close();router.navigate(`/sheet/${g.id}`);}}catch(e){failure(e);}},true)));
+}
+function identityDialog(char,refresh){
+  const d=formDialog('Редактировать персонажа'),name=txt(char.name),player=txt(char.playerName),alignment=txt(char.alignment),portrait=el('input',{type:'file',accept:portraitTypes.join(',')});let nextPortrait=char.portrait;
+  const bioLabels={traits:'Черты характера',ideals:'Идеалы',bonds:'Привязанности',flaws:'Слабости',backstory:'Биография'};
+  const bio=Object.entries(bioLabels).map(([key,label])=>{
+    const value=char._wizardState?.[key]||'';
+    const input=el('textarea',{'aria-label':label},value);
+    return {key,value,input,field:field(label,input)};
+  });
+  const clear=btn('Убрать портрет',()=>{nextPortrait=null;portrait.value='';});
+  d.append(field('Имя',name),field('Игрок',player),field('Мировоззрение',alignment),field('Портрет',portrait),clear,...bio.map(b=>b.field),el('p',{},'Имя и портрет общие для всех игр. Механика первого уровня зафиксирована.'),actionRow(btn('Отмена',()=>d.close()),btn('Сохранить',async()=>{try{if(!name.value.trim())throw Error('Введите имя.');if(portrait.files[0]){const f=portrait.files[0];if(f.size>5*1024*1024)throw Error('Портрет должен быть менее 5 МБ.');if(!portraitTypes.includes(f.type))throw Error('Неподдерживаемый формат.');nextPortrait=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.readAsDataURL(f);});}await DB.put({...char,name:name.value.trim(),playerName:player.value.trim(),alignment:alignment.value.trim(),portrait:nextPortrait},{biography:Object.fromEntries(bio.filter(b=>b.input.value!==b.value).map(b=>[b.key,b.input.value]))});d.close();refresh();}catch(e){failure(e);}},true)));
+}
+export async function renderGames(container,router,{id}={}){
+  container.innerHTML='';document.querySelector('.create-header-id')?.remove();document.querySelector('.app-header')?.classList.remove('app-header--create');
+  const header=document.getElementById('header-actions');if(header)header.replaceChildren();
+  const char=await DB.get(id);if(!char||char._characterId){container.append(el('div',{class:'page-wrap'},'Персонаж не найден.',btn('К списку',()=>router.navigate('/'))));return;}
+  if(char.status==='draft'){router.navigate(`/edit/${id}`);return;}
+  const refresh=()=>renderGames(container,router,{id}),wrap=el('div',{class:'page-wrap'});
+  wrap.append(actionRow(btn('← Персонажи',()=>router.navigate('/'))),el('h1',{class:'page-title'},char.name),el('p',{},'Игры персонажа'), actionRow(btn('＋ Новая игра',()=>gameDialog(char,refresh,router),true),btn('Имя / портрет / биография',()=>identityDialog(char,refresh)),btn('Экспорт персонажа',()=>download(id,null,heroExportFilename(char.name)))));
+  const list=el('div',{class:'char-grid'});
+  for(const game of char.games){const p=projectGame(char,game),v=legacyView(p),dead=p.play?.dead===true;const card=el('article',{class:'char-card',style:'padding:16px;cursor:default;display:flex;flex-direction:column;gap:8px'},el('h2',{style:'margin:0;font-size:1.2rem'},game.name),el('p',{},`${game.type==='oneshot'?'Ваншот':'Кампания'} · Вехи`),el('p',{},`${v.class||'Персонаж'} · уровень ${v.level}`),el('p',{},dead?'Персонаж погиб':`${v.hp} / ${v.maxHp} хитов`),actionRow(btn('Открыть',()=>router.navigate(`/sheet/${game.id}`),true),btn('Редактировать',()=>gameDialog(char,refresh,router,game)),btn('Экспорт игры',()=>download(id,game.id,heroExportFilename(char.name, game.name ?? 'Игра')))));if(char.games.length>1)card.append(btn('Удалить игру',async()=>{if(await confirm('Удалить игру?',`«${game.name}» будет удалена навсегда.`)){try{await DB.deleteGame(id,game.id);refresh();}catch(e){failure(e);}}}));list.append(card);}
+  wrap.append(list);container.append(wrap);
 }

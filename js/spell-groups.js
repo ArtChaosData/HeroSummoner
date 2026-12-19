@@ -124,6 +124,7 @@ const RACE_FIXED_SPELLS = {
   'tiefling':     { stat: 'cha', trait: 'Дьявольское наследие', list: [['Чудотворство', 1], ['Адское возмездие', 3], ['Тьма', 5]] },
   'gnome-forest': { stat: 'int', trait: 'Природная иллюзия',    list: [['Малая иллюзия', 1]] },
 };
+export const racialSpellAbility = id => id === 'elf-high' ? 'int' : RACE_FIXED_SPELLS[id]?.stat;
 
 // ─── Черты ────────────────────────────────────────────────────────────────────
 
@@ -199,6 +200,7 @@ export function buildSpellSections(p) {
     const tce = p.variant === 'tce';
     const listFor = lvl => mergeOptions([
       [getClassSpells(className, lvl, { includeTce: tce }), null],
+      [(p.backgroundSpellIds || []).map(getSpellById).filter(spell => spell?.level === lvl), 'Гильдия'],
       [subInfo.expanded.filter(s => s.level === lvl), 'Покровитель'],
       ...(subInfo.extraList ? [[getClassSpells(subInfo.extraList, lvl), 'Список жреца']] : []),
     ]);
@@ -251,7 +253,7 @@ export function buildSpellSections(p) {
     if (subInfo.extraList) notes.push('Заговоры и заклинания чародея можно выбирать и из списка жреца (плашка «Список жреца»).');
     if (subInfo.needsKind) notes.push('Выберите вид гения на шаге «Класс» — от него зависит расширенный список.');
     if (subInfo.needsAffinity) notes.push('Выберите склонность на шаге «Класс» — она даёт заклинание.');
-    if (g.length || notes.length) sections.push({ type: 'subclass', id: sub.id, label: `Подкласс — ${sub.name}`, groups: g, notes,
+    if (g.length || notes.length) sections.push({ type: 'subclass', id: sub.id, label: `Подкласс — ${sub.name}`, stat: cfg.stat, groups: g, notes,
       invalid: !!(subInfo.needsKind || subInfo.needsAffinity) });
   }
 
@@ -273,7 +275,8 @@ export function buildSpellSections(p) {
                options: ids.map(id => opt(getSpellById(id))).sort((a, b) => byName(a.spell, b.spell)),
                hint: t.text || null, grant: { srcType: t.srcType, srcId: t.srcId, slot: t.title } });
     }
-    if (g.length) sections.push({ type: 'race', id: fixedKey || p.raceId, label: `Раса — ${p.raceLabel || ''}`.trim(), groups: g });
+    if (g.length) sections.push({ type: 'race', id: fixedKey || p.raceId, label: `Раса — ${p.raceLabel || ''}`.trim(), groups: g,
+      stat: racialSpellAbility(p.subraceId) || racialSpellAbility(p.raceId) });
   }
 
   // ── Черты
@@ -312,15 +315,16 @@ export function groupOptions(group, picks) {
  * Кто уже дал заклинание: Map id → { key, label }. Фиксированные (доступные с 1 ур.) — первыми,
  * затем выборы в порядке групп. Подготовленные из книги не считаются новым источником.
  */
+export const spellChoiceKey=(g,id)=>['race','subrace','feat'].includes(g.grant?.srcType)?g.grant.srcType+':'+g.grant.srcId+':'+id:'class:'+id;
 export function takenMap(res, picks) {
   const m = new Map();
   for (const sec of res.sections) for (const g of sec.groups) {
     if (g.kind !== 'fixed') continue;
-    for (const f of g.fixed) if (f.from <= 1 && !m.has(f.spell.id)) m.set(f.spell.id, { key: g.key, label: sec.label.split(' — ').pop() });
+    for (const f of g.fixed) if (f.from <= 1 && !m.has(spellChoiceKey(g,f.spell.id))) m.set(spellChoiceKey(g,f.spell.id), { key: g.key, label: sec.label.split(' — ').pop() });
   }
   for (const sec of res.sections) for (const g of sec.groups) {
     if (g.kind !== 'choice' || g.fromGroup) continue;
-    for (const id of picks[g.key] || []) if (!m.has(id)) m.set(id, { key: g.key, label: sec.label.split(' — ').pop() });
+    for (const id of picks[g.key] || []) if (!m.has(spellChoiceKey(g,id))) m.set(spellChoiceKey(g,id), { key: g.key, label: sec.label.split(' — ').pop() });
   }
   return m;
 }
@@ -330,7 +334,7 @@ export function prunePicks(res, picks) {
   const out = {};
   const seen = new Map();
   for (const sec of res.sections) for (const g of sec.groups) {
-    if (g.kind === 'fixed') for (const f of g.fixed) if (f.from <= 1) seen.set(f.spell.id, g.key);
+    if (g.kind === 'fixed') for (const f of g.fixed) if (f.from <= 1) seen.set(spellChoiceKey(g,f.spell.id), g.key);
   }
   for (const g of allGroups(res)) {
     if (g.kind !== 'choice') continue;
@@ -338,10 +342,10 @@ export function prunePicks(res, picks) {
     const kept = [];
     for (const id of picks[g.key] || []) {
       if (!allowed.has(id) || kept.includes(id)) continue;
-      if (!g.fromGroup && seen.has(id) && seen.get(id) !== g.key) continue;
+      if (!g.fromGroup && seen.has(spellChoiceKey(g,id)) && seen.get(spellChoiceKey(g,id)) !== g.key) continue;
       if (kept.length >= g.count) break;
       kept.push(id);
-      if (!g.fromGroup) seen.set(id, g.key);
+      if (!g.fromGroup) seen.set(spellChoiceKey(g,id), g.key);
     }
     if (kept.length) out[g.key] = kept;
   }
@@ -351,7 +355,7 @@ export function prunePicks(res, picks) {
 /** Сколько нужно выбрать в группе (если вариантов меньше лимита — все доступные). */
 export function groupNeed(g, picks, taken) {
   if (g.fromGroup) return g.count;            // подготовленные из книги: лимит не меньше, чем заклинаний в книге (6)
-  const opts = groupOptions(g, picks).filter(o => !taken || !taken.has(o.spell.id) || taken.get(o.spell.id).key === g.key || g.fromGroup);
+  const opts = groupOptions(g, picks).filter(o => !taken || !taken.has(spellChoiceKey(g,o.spell.id)) || taken.get(spellChoiceKey(g,o.spell.id)).key === g.key || g.fromGroup);
   return Math.min(g.count, opts.length);
 }
 

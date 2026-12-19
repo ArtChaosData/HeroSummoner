@@ -1,0 +1,12 @@
+.catalog-page { display: grid; gap: .85rem; }
+.catalog-page h1, .catalog-page p { margin: 0; }
+.catalog-tabs, .catalog-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+.catalog-controls > * { box-sizing: border-box; flex: 1 1 14rem; min-width: 0; max-width: 100%; }
+.catalog-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .5rem; list-style: none; padding: 0; margin: 0; }
+.catalog-entry { display: grid; gap: .3rem; height: 100%; width: 100%; padding: .65rem .8rem; color: inherit; background: transparent; border: 1px solid var(--border, #343951); border-radius: .5rem; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.catalog-entry:hover, .catalog-entry:focus-visible { background: rgb(255 255 255 / 5%); }
+.catalog-meta { opacity: .8; }
+.catalog-description { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; margin-top: 1rem; }
+.catalog-properties { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); gap: .3rem .6rem; }
+.catalog-properties dt { opacity: .8; }
+.catalog-properties dd { margin: 0; overflow-wrap: anywhere; }

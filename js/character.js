@@ -1,3 +1,6 @@
+import { EXPANSION_BACKGROUNDS } from './data/background-expansion.js';
+import { IMPORTED_RACES } from './data/race-imported.js';
+
 /**
  * HeroSummoner — Character model v1 (schemaVersion 5).
  * Spec: docs/SPECIFICATION.md §2.1 (v0.28, stage E1).
@@ -33,6 +36,7 @@ export const SCHEMA_VERSION = 5;
 // Subraces: <race>-<subrace>. Background variants that live on the same dnd.su page: <page>-<variant>.
 
 export const RACE_IDS = {
+  ...Object.fromEntries(IMPORTED_RACES.map(race => [race.name, race.id])),
   'Дварф': 'dwarf', 'Эльф': 'elf', 'Полурослик': 'halfling', 'Человек': 'human', 'Драконорождённый': 'dragonborn',
   'Гном': 'gnome', 'Полуэльф': 'half-elf', 'Полуорк': 'half-orc', 'Тифлинг': 'tiefling',
 };
@@ -46,11 +50,21 @@ export const SUBRACE_IDS = {
 };
 
 export const BACKGROUND_IDS = {
+  ...Object.fromEntries(EXPANSION_BACKGROUNDS.map(bg => [bg.name, bg.id])),
   'Прислужник': 'acolyte', 'Артист': 'entertainer', 'Гладиатор': 'entertainer-gladiator', 'Беспризорник': 'urchin',
   'Благородный': 'noble', 'Рыцарь': 'noble-knight', 'Гильдейский ремесленник': 'guild-artisan',
   'Купец гильдии': 'guild-artisan-merchant', 'Шарлатан': 'charlatan', 'Моряк': 'sailor', 'Пират': 'pirate',
   'Мудрец': 'sage', 'Народный герой': 'folk-hero', 'Отшельник': 'hermit', 'Преступник': 'criminal',
   'Шпион': 'criminal-spy', 'Чужеземец': 'outlander', 'Солдат': 'soldier', 'Собственная предыстория': 'custom',
+  'Городской стражник': 'city-watch', 'Сыщик': 'city-watch-investigator', 'Придворный': 'courtier',
+  'Агент Дома': 'house-agent',
+  'Ухмылка': 'grinner', 'Агент-Волстракер': 'volstrucker-agent',
+  'Преследуемый': 'haunted-one', 'Следователь': 'ravenloft-investigator',
+  'Клановый ремесленник': 'clan-crafter', 'Учёный-затворник': 'cloistered-scholar',
+  'Представитель фракции': 'faction-agent', 'Дальний путешественник': 'far-traveler',
+  'Наследник': 'inheritor', 'Рыцарь ордена': 'knight-of-the-order', 'Ветеран наёмник': 'mercenary-veteran',
+  'Городской охотник за головами': 'urban-bounty-hunter', 'Утгардтский соплеменник': 'uthgardt-tribe-member',
+  'Дворянин Глубоководья': 'waterdhavian-noble',
 };
 
 const invert = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [v, k]));
@@ -157,6 +171,7 @@ const RACE_CHOICE_RENAMES = {
 export function migrateWizardState(ws) {
   if (!ws || typeof ws !== 'object') return ws;
   const out = { ...ws };
+  if (out.mecRace === 'TCE::Своё происхождение (Таша)') out.mecRace = 'TCE::Своё происхождение';
   const raceName = typeof out.mecRace === 'string' ? out.mecRace.split('::').slice(1).join('::') : '';
   if (out.mecRaceChoices && RACE_CHOICE_RENAMES[raceName]) {
     const rc = { ...out.mecRaceChoices };

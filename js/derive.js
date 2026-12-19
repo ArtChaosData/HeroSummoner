@@ -1,3 +1,4 @@
+import {martialInitiativeBonus} from './martial-fixes.js';
 /**
  * HeroSummoner — общий расчёт персонажа (П2, ТЗ v0.51; план работ, решение Совета 2026-09-29).
  * Одна функция на число — её читают и «Финал» мастера, и лист персонажа, поэтому они совпадают по построению.
@@ -11,16 +12,18 @@
  * Тексты умений — дословно dnd.su (как было в create-new.js, v0.39).
  */
 import { armorClass, itemById, equipProfs } from './equipment.js';
+import { expansionRaceEdition } from './data/race-expansion.js';
 import { RACE_DESCRIPTIONS } from './data/race_descriptions.js';
 import { featSpeedBonus } from './feats-mech.js';
+import { infusionArmorBonus, activeArcaneArmor, armorModel } from './artificer.js';
 
 const mod = s => Math.floor(((s ?? 10) - 10) / 2);
 const signNum = n => (n >= 0 ? `+${n}` : `${n}`);
 
 /** Описание расы по названию (как в мастере: «… (Чистокровный)», уточнение в скобках). */
-export function raceDescFor(raceName) {
+export function raceDescFor(raceName, raceSource, raceVariant) {
   if (!raceName) return null;
-  return RACE_DESCRIPTIONS[raceName]
+  return expansionRaceEdition(raceName, raceSource, raceVariant) || RACE_DESCRIPTIONS[raceName]
     || RACE_DESCRIPTIONS[raceName.replace(' (Чистокровный)', '')]
     || RACE_DESCRIPTIONS[raceName.replace(/\s*\([^)]+\)$/, '')] || null;
 }
@@ -30,12 +33,24 @@ function subraceInfo(desc, subraceName) {
 }
 
 /** КД без сравнения «без доспеха» (B-35). */
-function armorClassRaw({ classId, subclassId, fightingStyle, items, stats, profs }) {
-  const acBase = armorClass(items, stats, profs);
+function armorClassRaw({ classId, subclassId, fightingStyle, items, stats, profs, raceName, raceSource, raceVariant }) {
+  const race = expansionRaceEdition(raceName, raceSource, raceVariant);
+  const natural = race?.naturalArmor;
+  const equipped = natural?.armorAllowed === false
+    ? (items || []).map(entry => itemById(entry.id)?.category === 'armor' ? { ...entry, equipped: false } : entry)
+    : items;
+  const acBase = armorClass(equipped, stats, profs);
   const st = stats || {};
   const dexM = mod(st.dex), conM = mod(st.con), wisM = mod(st.wis);
   const sh = acBase.shield ? 2 : 0;
   const shTxt = sh ? ' + щит (+2)' : '';
+  const naturalValue = natural ? natural.base + (natural.attribute ? mod(st[natural.attribute]) : 0) + sh : null;
+  const naturalOption = natural ? { ac: naturalValue, how: 'Природный доспех' + shTxt, src: 'Расовая черта.' } : null;
+  const racialBonus = result => race?.armorBonus ? {
+    ...result,
+    ac: result.ac + race.armorBonus,
+    how: result.how + ` + расовая защита (+${race.armorBonus})`,
+  } : result;
   if (acBase.armor) {
     const r = { ac: acBase.ac, how: `${acBase.armor.name}${acBase.mamBonus ? ' + «Мастер средних доспехов» (+1)' : ''}${shTxt}`, src: 'Доспех надет — умения «без доспехов» не действуют.', base: acBase };
     if (acBase.mamBonus) r.src += ' «Мастер средних доспехов»: «Когда вы носите средний доспех, вы можете добавлять к КД 3, а не 2, если ваша Ловкость 16 или выше.»';
@@ -43,7 +58,8 @@ function armorClassRaw({ classId, subclassId, fightingStyle, items, stats, profs
       r.ac += 1; r.how += ' + «Оборона» (+1)';
       r.src += ' Боевой стиль «Оборона»: «Пока вы носите доспехи, вы получаете бонус +1 к КД».';
     }
-    return r;
+    if (natural?.whileArmored && naturalValue > r.ac) return racialBonus({ ...naturalOption, base: acBase });
+    return racialBonus(r);
   }
   const opts = [{ ac: 10 + dexM + sh, how: `10 + ЛОВ (${signNum(dexM)})${shTxt}`, src: 'Без доспеха.' }];
   if (classId === 'barbarian') opts.push({ ac: 10 + dexM + conM + sh, how: `10 + ЛОВ (${signNum(dexM)}) + ТЕЛ (${signNum(conM)})${shTxt}`,
@@ -52,7 +68,8 @@ function armorClassRaw({ classId, subclassId, fightingStyle, items, stats, profs
     src: '«Защита без доспехов» (Монах): «Если вы не носите ни доспех, ни щит, ваш Класс Доспеха равен 10 + модификатор Ловкости + модификатор Мудрости.»' });
   if (subclassId === 'sorcerer-draconic') opts.push({ ac: 13 + dexM + sh, how: `13 + ЛОВ (${signNum(dexM)})${shTxt}`,
     src: '«Драконья устойчивость»: «Если вы не носите доспехов, ваш Класс Доспеха равен 13 + модификатор Ловкости.»' });
-  return { ...opts.reduce((best, o) => (o.ac > best.ac ? o : best)), base: acBase };
+  if (naturalOption) opts.push(naturalOption);
+  return racialBonus({ ...opts.reduce((best, o) => (o.ac > best.ac ? o : best)), base: acBase });
 }
 
 /**
@@ -82,8 +99,17 @@ export function armorClassFor(ctx, { noCompare = false } = {}) {
  * Скорость → { value, base, penalty, note }: раса/подраса (dnd.su), −10 фт., если не хватает Силы для надетого
  * тяжёлого доспеха (кроме расы с «Ношение тяжёлых доспехов не снижает вашу скорость» — дварф, B-27).
  */
-export function speedFor({ raceName, subraceName, items, stats, profs, feats = [] }) {
-  const desc = raceDescFor(raceName);
+export function specialMovement(desc, walking, subrace, armorGroup) {
+  function resolve(key) {
+    const value = subrace?.[key] ?? desc?.[key];
+    return value === 'walk' ? walking : Number.isFinite(value) && value > 0 ? value : null;
+  }
+  const grounded = (subrace?.flightArmorLimit ?? desc?.flightArmorLimit) && ['medium', 'heavy'].includes(armorGroup);
+  return { climb: resolve('climb'), fly: grounded ? null : resolve('fly'), swim: resolve('swim') };
+}
+
+export function speedFor({ raceName, raceSource, raceVariant, subraceName, items, stats, profs, feats = [] }) {
+  const desc = raceDescFor(raceName, raceSource, raceVariant);
   let base = desc?.speed || 30;
   const sub = subraceInfo(desc, subraceName);
   if (sub?.speed) base = sub.speed;
@@ -95,11 +121,12 @@ export function speedFor({ raceName, subraceName, items, stats, profs, feats = [
   const note = `Из расы: ${base} фт.${penalty ? ' −10 фт.: не хватает Силы для надетого тяжёлого доспеха.' : ''}`
     + (short && heavyIgnored ? ' Ношение тяжёлых доспехов не снижает вашу скорость.' : '')
     + (featBonus ? ` +${featBonus} фт.: «Подвижный» — «Ваша скорость увеличивается на 10 футов.»` : '');
-  return { value: (penalty ? base - 10 : base) + featBonus, base, penalty, note };
+  const value = (penalty ? base - 10 : base) + featBonus;
+  return { value, base, penalty, note, ...specialMovement(desc, value, sub, armor?.group) };
 }
 
 /** Боевой стиль из реестра (слот fighting_style). */
-const fightingStyleOf = grants => (grants || []).find(g => g.slot === 'fighting_style')?.value || null;
+const fightingStyleOf = grants => (grants || []).some(g => g.slot === 'fighting_style' && g.value === 'Оборона') ? 'Оборона' : (grants || []).find(g => g.slot === 'fighting_style')?.value || null;
 
 /**
  * Числа листа по записи персонажа (B-04, B-05): { ac, speed, initiative, pb }.
@@ -112,15 +139,21 @@ export function deriveCharacter(record) {
   const profs = equipProfs(record.grants);
   const ctx = {
     classId: record.classId, subclassId: record.subclassId, fightingStyle: fightingStyleOf(record.grants),
-    items, stats, profs, raceName: record.labels?.race || null, subraceName: record.labels?.subrace || null,
+    items, stats, profs, raceName: record.labels?.race || null, raceSource: record.raceSource, raceVariant: record.raceVariant, subraceName: record.labels?.subrace || null,
     feats: (record.grants || []).filter(g => g.pool === 'feat').map(g => g.value), // П9
   };
   const alert = (record.grants || []).some(g => g.pool === 'feat' && g.value === 'alert');
   const level = record.level || (record.levels || []).length || 1;
+  const ac=armorClassFor(ctx), bonus=infusionArmorBonus(record), speed=speedFor(ctx);
+  if(bonus){ac.ac+=bonus;ac.how+=' + инфузии ('+signNum(bonus)+')';}
+  if(activeArcaneArmor(record)){
+    if(speed.penalty){speed.value+=10;speed.penalty=false;speed.note='Мистический доспех: требования к Силе не применяются.';}
+    if(armorModel(record)==='Лазутчик'){speed.value+=5;speed.note+=' +5 фт. (Лазутчик).';}
+  }
   return {
-    ac: armorClassFor(ctx),
-    speed: speedFor(ctx),
-    initiative: { value: mod(stats.dex) + (alert ? 5 : 0), alert },
+    ac,
+    speed,
+    initiative: { value: mod(stats.dex) + (alert ? 5 : 0) + martialInitiativeBonus(record), alert },
     pb: Math.ceil(level / 4) + 1,
     ctx,
   };
@@ -145,3 +178,6 @@ export function raceLabel(raceName, subraceName, dragonAncestry = null) {
 export const classLabel = (className, subclassName) => [className, subclassName].filter(Boolean).join(' · ') || null;
 /** Цвет наследия драконов из реестра grants (значение «Наследие драконов: <цвет>»). */
 export const dragonAncestryOf = grants => (grants || []).find(g => g.pool === 'feature' && /^Наследие драконов: /.test(g.value || ''))?.value.replace(/^Наследие драконов: /, '') || null;
+
+
+

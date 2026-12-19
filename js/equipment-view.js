@@ -5,9 +5,11 @@
  */
 import { el } from './utils.js';
 import {
-  itemById, entryName, entryUnitWeight, itemStats, fmtWeight, fmtCoins, isProficient, armorClass, smallHeavyWarning,
+  itemById, entryName, entryUnitWeight, entryUnitCost, itemStats, totalWeight, fmtWeight, fmtCoins, fmtGp, isProficient, armorClass, smallHeavyWarning,
   setEquipped, WEAPON_PROPERTIES, ARMOR_RULES, ITEM_GROUPS, PICK_GROUPS,
 } from './equipment.js';
+
+import { inventoryType, INVENTORY_TYPES } from './inventory-types.js';
 
 const ARTICLE_TITLE = {
   '95-armor-and-shields': 'Доспехи и щиты', '96-arms': 'Оружие', '98-equipment': 'Снаряжение', '100-tools': 'Инструменты',
@@ -137,16 +139,23 @@ const KIT_TEXT_NOM = {
 };
 const kitTextName = t => KIT_TEXT_NOM[t] || (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 
-export function kitContentRows(kit, kitQty = 1, { rules, profs } = {}) {
+export function kitContentRows(kit, kitQty = 1, { rules, profs, openItem } = {}) {
   if (!kit || kit.category !== 'kit' || !Array.isArray(kit.contents)) return [];
   return kit.contents.map(c => {
     const it = c.id ? itemById(c.id) : null;
     const n = (c.qty || 1) * (kitQty || 1);
     const w = it?.weightLb != null ? it.weightLb * n : null;
+    const name = it ? it.name : kitTextName(c.text);
+    const label = openItem ? el('button', { type: 'button', class: 'eq-kit-link cls-rule-link', 'aria-haspopup': 'dialog',
+      onClick: event => openItem(name, it ? itemRuleNodes(it, { profs }) : [
+        el('h2', { class: 'cls-rules-title' }, name),
+        el('p', { class: 'cls-rules-p' }, 'Предмет из состава набора «' + kit.name + '».'),
+      ], event.currentTarget),
+    }, name) : name;
     return el('div', { class: 'eq-kit-row' },
-      el('span', { class: 'eq-kit-name' }, it ? it.name : kitTextName(c.text), n > 1 ? el('span', { class: 'eq-qty' }, ` ×${n}`) : null),
+      el('span', { class: 'eq-kit-name' }, label, n > 1 ? el('span', { class: 'eq-qty' }, ' ×' + n) : null),
       el('span', { class: 'eq-kit-meta' }, w ? fmtWeight(w) : ''),
-      rules && it ? rules.infoBtn(() => itemRuleNodes(it, { profs })) : el('span', { class: 'eq-kit-noinfo' }),
+      openItem ? null : rules && it ? rules.infoBtn(() => itemRuleNodes(it, { profs })) : el('span', { class: 'eq-kit-noinfo' }),
     );
   });
 }
@@ -165,35 +174,108 @@ const SOURCE_LABEL = { class: 'класс', background: 'предыстория'
  * entries — equipment.items; onToggle(entries) — после «надеть / снять» (null → только чтение).
  */
 /** acExtra(entries) → доп. предупреждения к КД (B-35: «КД в доспехе N, без доспеха было бы M» — считает мастер). */
-export function buildInventoryView({ entries, coins, stats, profs, onToggle, rules, acTotal = true, size = null, acExtra = null }) {
-  const root = el('div', { class: 'eq-view' });
-  function render() {
-    root.innerHTML = '';
+export function buildInventoryView({ entries, coins, stats, profs, onToggle, rules, acTotal = true, size = null, acExtra = null, compact = false, openItem = null }) {
+  const root = el('div', { class: compact ? 'eq-view eq-view-compact' : 'eq-view' });
+  const wearButtons = new Map();
+  const openKits = new Set();
+
+  function appendRows(parent, items) {
+    for (const entry of items) {
+      parent.append(invRow(entry));
+      if (entry.custom) continue;
+      const kitRows = kitContentRows(itemById(entry.id), entry.qty || 1, { rules, profs });
+      if (!kitRows.length) continue;
+      const contents = el('div', { class: 'eq-kit-list' }, ...kitRows);
+      parent.append(contents);
+    }
+  }
+
+  function appendCompact(acInfo) {
+    root.append(el('div', { class: 'eq-view-totals' },
+      el('span', {}, 'Вес ', el('strong', {}, fmtWeight(totalWeight(entries)))),
+      el('span', {}, 'Монеты ', el('strong', {}, fmtCoins(coins))),
+    ));
+    const groups = new Map(INVENTORY_TYPES.map(([type]) => [type, []]));
+    for (const entry of entries) groups.get(inventoryType(entry)).push(entry);
+    for (const [type, label] of INVENTORY_TYPES) {
+      const items = groups.get(type);
+      if (items.length) root.append(el('section', { class: 'eq-final-group' },
+        el('h4', { class: 'eq-view-cat' }, label),
+        ...items.map(entry => compactRow(entry, label))));
+    }
+    const warnings = acBlock({ ...acInfo, warnings: acInfo.warnings.filter(w => w.kind !== 'stealth') }, { total: acTotal });
+    if (warnings.childElementCount) root.append(warnings);
+  }
+
+  function compactRow(entry, categoryLabel) {
+    const item = !entry.custom && itemById(entry.id);
+    const bareName = entryName(entry);
+    const shortArmor = /^(Стёганый|Кожаный|Проклёпанный кожаный|Шкурный|Чешуйчатый|Колечный|Наборный)$/i;
+    const name = item?.category === 'armor' && shortArmor.test(bareName) ? bareName + ' доспех' : bareName;
+    const weight = entryUnitWeight(entry) * (entry.qty || 1);
+    const purchased = entry.source === 'purchase';
+    const source = purchased ? null : SOURCE_LABEL[entry.source];
+    const sourceStyle = entry.source === 'class' ? ' is-class' : entry.source === 'background' ? ' is-background' : '';
+    const price = purchased ? fmtGp(entryUnitCost(entry) * (entry.qty || 1)) + ' зм' : null;
+    const label = el('button', { type: 'button', class: 'cls-rule-link eq-final-name', 'aria-haspopup': 'dialog',
+      title: source, 'aria-description': source,
+      onClick: event => {
+        const nodes = item ? itemRuleNodes({ ...item, name }, { profs }) : [
+          el('h2', { class: 'cls-rules-title' }, name),
+          el('p', { class: 'cls-rules-meta' }, [categoryLabel, weight ? fmtWeight(weight) : null].filter(Boolean).join(' · ')),
+          el('p', { class: 'cls-rules-p' }, entry.custom ? 'Свой предмет. Игровые свойства определяет Мастер.' : 'У этого предмета нет отдельного описания в каталоге.'),
+        ];
+        openItem(name, nodes, event.currentTarget);
+      },
+    }, name);
+    const kitRows = item ? kitContentRows(item, entry.qty || 1, { profs, openItem }) : [];
+    const kit = kitRows.length ? el('div', { class: 'eq-kit-list' }, ...kitRows) : null;
+    const toggleKit = kit ? el('button', { type: 'button', class: 'eq-final-kit-toggle',
+      'aria-label': 'Состав набора: ' + name, 'aria-expanded': String(openKits.has(entry)),
+      onClick: event => {
+        kit.hidden = !kit.hidden;
+        if (kit.hidden) openKits.delete(entry); else openKits.add(entry);
+        event.currentTarget.setAttribute('aria-expanded', String(!kit.hidden));
+      },
+    }, '▸') : null;
+    if (kit) kit.hidden = !openKits.has(entry);
+    return el('div', { class: 'eq-final-entry' + sourceStyle },
+      el('div', { class: 'eq-final-row' },
+        el('div', { class: 'eq-final-item' }, label,
+          entry.qty > 1 ? el('span', { class: 'eq-qty' }, '×' + entry.qty) : null,
+          wearButton(entry, item, name), toggleKit),
+        el('span', { class: 'eq-view-meta eq-final-meta' },
+          price ? el('span', { class: 'eq-final-price', title: 'Стоимость покупки' }, price) : null,
+          weight ? el('span', { class: 'eq-final-weight' }, fmtWeight(weight)) : null)),
+      kit);
+  }
+
+  function render(focusedItem) {
+    wearButtons.clear();
+    root.replaceChildren();
     const acInfo = armorClass(entries, stats, profs);
     const sh = smallHeavyWarning(entries, size); // B-16
     if (sh) acInfo.warnings = [...acInfo.warnings, sh];
     if (acExtra) acInfo.warnings = [...acInfo.warnings, ...(acExtra(entries) || [])];
+    if (compact) {
+      appendCompact(acInfo);
+      wearButtons.get(focusedItem)?.focus({ preventScroll: true });
+      return;
+    }
     const used = new Set();
     for (const cat of VIEW_CATS) {
       const rows = entries.filter(e => !used.has(e) && !e.custom && cat.test(itemById(e.id)) || (cat.id === 'gear' && !used.has(e)));
       rows.forEach(e => used.add(e));
       if (!rows.length) continue;
       root.append(el('div', { class: 'eq-view-cat' }, cat.label));
-      for (const e of rows) {
-        root.append(invRow(e, acInfo));
-        if (!e.custom) {
-          const kitRows = kitContentRows(itemById(e.id), e.qty || 1, { rules, profs });
-          if (kitRows.length) root.append(el('div', { class: 'eq-kit-list' }, ...kitRows));
-        }
-      }
+      appendRows(root, rows);
     }
     root.append(el('div', { class: 'eq-view-cat' }, 'Золото'), el('div', { class: 'eq-view-row' },
       el('span', { class: 'eq-view-name' }, fmtCoins(coins))));
     root.append(acBlock(acInfo, { total: acTotal }));
   }
-  function invRow(e, acInfo) {
+  function invRow(e) {
     const it = itemById(e.id);
-    const wearable = it && !e.custom && (it.category === 'armor' || it.category === 'shield');
     const prof = isProficient(it, profs);
     const w = entryUnitWeight(e);
     const row = el('div', { class: `eq-view-row${e.equipped ? ' is-equipped' : ''}` },
@@ -204,14 +286,28 @@ export function buildInventoryView({ entries, coins, stats, profs, onToggle, rul
       el('span', { class: 'eq-view-meta' }, [SOURCE_LABEL[e.source], w ? fmtWeight(w * (e.qty || 1)) : null].filter(Boolean).join(' · ')),
     );
     if (rules && it && !e.custom) row.append(rules.infoBtn(() => itemRuleNodes(it, { profs })));
-    if (wearable) {
-      const btn = el('button', { class: `eq-wear-btn${e.equipped ? ' is-on' : ''}`, type: 'button' }, e.equipped ? 'надет' : 'снят');
-      if (onToggle) {
-        btn.addEventListener('click', () => { setEquipped(entries, e, !e.equipped); onToggle(entries); render(); });
-      } else btn.disabled = true;
-      row.append(btn);
-    }
+    const wear = wearButton(e, it, entryName(e));
+    if (wear) row.append(wear);
     return row;
+  }
+
+  function wearButton(entry, item, name) {
+    if (!item || entry.custom || (item.category !== 'armor' && item.category !== 'shield')) return null;
+    const btn = el('button', {
+      class: 'eq-wear-btn' + (entry.equipped ? ' is-on' : ''), type: 'button',
+      'aria-label': (entry.equipped ? 'Снять: ' : 'Надеть: ') + name,
+      'aria-pressed': String(Boolean(entry.equipped)),
+    }, entry.equipped ? 'надет' : 'снят');
+    if (!onToggle) btn.disabled = true;
+    else {
+      if (compact) wearButtons.set(entry, btn);
+      btn.addEventListener('click', () => {
+        setEquipped(entries, entry, !entry.equipped);
+        onToggle(entries);
+        render(entry);
+      });
+    }
+    return btn;
   }
   render();
   return root;

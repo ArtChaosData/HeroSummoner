@@ -1,22 +1,30 @@
+import { EXPANSION_BACKGROUNDS } from '../data/background-expansion.js';
+import { expansionRaceEdition } from '../data/race-expansion.js';
+import { IMPORTED_RACES, IMPORTED_RACE_BOOKS } from '../data/race-imported.js';
+import { showCompendiumByName } from './compendium.js';
 /**
  * HeroSummoner — Create Character (new flow)
  * Steps: landing → concept | mechanics
  */
+import { portraitTypes } from '../games.js';
 import { el, toast } from '../utils.js';
+import { openRuleDialog as openCreationRuleDialog, openSpellRules, renderClassRule, renderRuleBlocks, spellComponentLabels, spellReaction, spellChoiceCard } from '../rule-dialog.js';
 import { DB } from '../db.js';
 import {
   SCHEMA_VERSION, grant, raceIdByName, subraceIdByName, backgroundIdByName, featIdByName, migrateWizardState,
 } from '../character.js';
 import { FEATS } from '../data/feats.js';
 import * as EQ from '../equipment.js';
+import { INVENTORY_TYPES } from '../inventory-types.js';
 import * as PL from '../pools.js';
 import { makeRulePanel, itemRuleNodes, groupRuleNodes, buildInventoryView, acBlock, kitContentRows } from '../equipment-view.js';
-import { getSpellById } from '../data/spells.js';
+import { SPELLS, getSpellById } from '../data/spells.js';
 import {
-  buildSpellSections, prunePicks, takenMap, missingPicks, groupOptions, groupNeed, spellGrantSpecs,
+  buildSpellSections, prunePicks, takenMap, spellChoiceKey, missingPicks, groupOptions, groupNeed, spellGrantSpecs,
   hasSpellSources, migrateSpellState, CLASS_NAME_BY_ID, LATE_CASTERS, SPELL_FEATS, STAT_SHORT as STAT_SHORT_SG, STAT_LABEL as STAT_LABEL_SG,
 } from '../spell-groups.js';
 import { RACE_DESCRIPTIONS } from '../data/race_descriptions.js';
+import { GRINNER, HAUNTED_ONE, HOUSE_AGENT, RAVENLOFT_INVESTIGATOR, SCAG_BACKGROUNDS, VOLSTRUCKER_AGENT } from '../data/background_descriptions.js';
 import { BG_FEATURES } from '../data/background_features.js';
 import * as DV from '../derive.js'; // П2: общий расчёт персонажа
 import * as FM from '../feats-mech.js'; // П9: механика черт альт. человека (B-17/B-18/B-40)
@@ -24,6 +32,7 @@ import { RACE_TRAITS } from '../data/race_traits.js';
 import { CLASS_DESCRIPTIONS, CLASS_ORDER } from '../data/class_descriptions.js';
 import { CLASS_FEATURES, featureName, isOptionalFeature } from '../data/class_features.js';
 import { SUBCLASS_DESCRIPTIONS } from '../data/subclass_descriptions.js';
+import { SUBCLASS_FEATURES } from '../data/subclass_features.js';
 import { SOURCES } from '../data/sources.js';
 import {
   TCE_TIMELINE, VARIANT_TOOLTIP, FIGHTING_STYLES, MANEUVERS, FAVORED_ENEMY_TYPES,
@@ -33,7 +42,7 @@ import { SUBCLASS_LEVEL, LVL1_SUBCLASSES } from '../data/class_lvl1_subclasses.j
 import { RULES } from '../data/rules_text.js';
 import { PROG_COLS, PROG_VALS, PROG_PB, PROG_TCEPLAIN, PROG_PHBFIX, PROG_TCEFIX } from '../data/class_progression.js';
 import { SUBCLASS_LVL1_FEATURES } from '../data/subclass_lvl1_features.js'; // B-23 (П6): умения подкласса 1 ур. — dnd.su
-import { FEATURE_RESOURCES, resourceTitle } from '../data/feature_resources.js'; // B-41 (П6): ресурсы умений
+import { FEATURE_RESOURCES, resourceCount } from '../data/feature_resources.js'; // B-41 (П6): ресурсы умений
 
 // Maps RACE_DATA names that differ from RACE_DESCRIPTIONS keys
 const RACE_DESC_ALIASES = {
@@ -172,6 +181,7 @@ function field(label, key, st, { rows, placeholder = '', required = false } = {}
   inp.value = st[key] || '';
   inp.addEventListener('input', () => { st[key] = inp.value; scheduleSave(st); });
   const labelEl = el('label', { class: 'cnew-label' }, label);
+  if (required) inp.setAttribute('aria-required', 'true');
   if (required) labelEl.append(el('span', { class: 'cnew-required-mark' }, ' *'));
   return el('div', { class: `cnew-field${required ? ' cnew-field--required' : ''}` },
     labelEl,
@@ -180,6 +190,8 @@ function field(label, key, st, { rows, placeholder = '', required = false } = {}
 }
 
 // ─── Landing ──────────────────────────────────────────────────────────────────
+
+const _committing = new WeakSet();
 
 function buildLanding(st, go) {
   const nameInp = el('input', {
@@ -198,21 +210,21 @@ function buildLanding(st, go) {
     );
   }
 
-  const ctaBtn = allDone
-    ? el('button', { class: 'btn btn-primary cnew-cta-btn', onClick: async () => {
-        await saveCharToDB(st, 'active');
-        toast('Персонаж создан!', 'success');
+  // Guard rapid clicks: the first commit assigns the ID of a new character.
+  const ctaBtn = el('button', { class: allDone ? 'btn btn-primary cnew-cta-btn' : 'btn btn-ghost cnew-cta-btn',
+    onClick: async () => {
+      if (ctaBtn.disabled || _committing.has(st)) return;
+      _committing.add(st);
+      ctaBtn.disabled = true;
+      try {
+        const ready = isConceptDone(st) && isMechDone(st);
+        await saveCharToDB(st, ready ? 'active' : 'draft');
+        toast(ready ? 'Персонаж создан!' : 'Черновик сохранён', 'success');
         go('characters');
-      }},
-        'Создать персонажа',
-      )
-    : el('button', { class: 'btn btn-ghost cnew-cta-btn', onClick: async () => {
-        await saveCharToDB(st, 'draft');
-        toast('Черновик сохранён', 'success');
-        go('characters');
-      }},
-        'Сохранить черновик призыва',
-      );
+      } catch (error) {
+        toast('Не удалось сохранить персонажа: ' + (error?.message || String(error)), 'error');
+      } finally { _committing.delete(st); ctaBtn.disabled = false; }
+    }}, allDone ? 'Создать персонажа' : 'Сохранить черновик призыва');
 
   const restartBtn = hasAnyInput(st) ? el('button', { class: 'cnew-back-btn cnew-restart-btn', type: 'button', onClick: () => openConfirmModal({
     title: 'Начать заново?',
@@ -257,9 +269,11 @@ function buildLanding(st, go) {
       ),
 
       el('div', { class: 'cnew-landing-cta' }, ctaBtn,
-        // B-39 А: что нужно для «Создать персонажа» (иначе — только черновик в архив)
-        allDone ? null : el('p', { class: 'cnew-cta-hint' },
-          `Чтобы создать персонажа, заполните ${[!conceptDone && '«Концепт»', !mechDone && '«Механику»'].filter(Boolean).join(' и ')}. Пока можно сохранить черновик — он попадёт в архив.`)),
+        allDone ? null : el('section', {class:'cnew-cta-hint'}, el('h3', {}, 'Что осталось'),
+          !conceptDone ? el('button', {class:'btn btn-ghost btn-sm', onClick:()=>go('concept')}, 'Концепт · ' + missingConcept(st).join(', ')) : null,
+          ...(!mechDone ? mechanicBlockers(st,true).map(step =>
+            el('button', {class:'btn btn-ghost btn-sm', onClick:()=>{ st.mecStep=step.id; scheduleSave(st); go('mechanics'); }},
+              step.label + (step.missing.length ? ' · ' + step.missing.join(', ') : ''))) : []))),
       restartBtn,
     ),
   );
@@ -275,10 +289,25 @@ function sec(title, ...children) {
   );
 }
 
+const ALIGNMENTS = [
+  'Законопослушно-добрый', 'Законопослушно-нейтральный', 'Законопослушно-злой',
+  'Нейтрально-добрый', 'Истинно нейтральный', 'Нейтрально-злой',
+  'Хаотично-добрый', 'Хаотично-нейтральный', 'Хаотично-злой',
+];
+
+function buildAlignmentSelect(st, id, className) {
+  const sel = el('select', { class: className, id, 'aria-required': 'true' },
+    el('option', { value: '' }, 'Не выбрано'),
+    ...ALIGNMENTS.map(a => el('option', { value: a }, a)));
+  sel.value = (st.alignment || '').replace(/^(Законопослуш|Нейтраль|Хаотич)ный /, '$1но-');
+  sel.addEventListener('change', () => { st.alignment = sel.value; scheduleSave(st); });
+  return sel;
+}
+
 function buildConcept(st, go) {
 
   // Portrait upload
-  const fileInp = el('input', { type: 'file', accept: 'image/*', style: 'display:none' });
+  const fileInp = el('input', { type: 'file', accept: portraitTypes.join(','), style: 'display:none' });
   const portrait = el('div', { class: 'cnew-portrait', onClick: () => fileInp.click() });
 
   function renderPortrait() {
@@ -295,6 +324,7 @@ function buildConcept(st, go) {
   fileInp.addEventListener('change', e => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!portraitTypes.includes(file.type) || file.size>5*1024*1024) { toast('Выберите поддерживаемое изображение до 5 МБ.','error'); return; }
     const reader = new FileReader();
     reader.onload = ev => { st.portrait = ev.target.result; renderPortrait(); };
     reader.readAsDataURL(file);
@@ -327,31 +357,13 @@ function buildConcept(st, go) {
     // ── Блок 1: Личность ─────────────────────────────────────────────────────
     sec('Личность',
       el('div', { class: 'cnew-identity-row' },
-        field('Имя персонажа', 'name',       st, { placeholder: 'Как зовут героя?', required: true }),
-        field('Имя игрока',    'playerName', st, { placeholder: 'Кто за ним?',     required: true }),
-        (() => {
-          const ALIGNMENTS = [
-            'Законопослушно-добрый',
-            'Законопослушно-нейтральный',
-            'Законопослушно-злой',
-            'Нейтрально-добрый',
-            'Истинно нейтральный',
-            'Нейтрально-злой',
-            'Хаотично-добрый',
-            'Хаотично-нейтральный',
-            'Хаотично-злой',
-          ];
-          const sel = el('select', { class: 'cnew-input cnew-alignment-sel' },
-            el('option', { value: '' }, 'Мировоззрение'),
-            ...ALIGNMENTS.map(a => el('option', { value: a }, a)),
-          );
-          sel.value = st.alignment || '';
-          sel.addEventListener('change', () => { st.alignment = sel.value; scheduleSave(st); });
-          return el('div', { class: 'cnew-field' },
-            el('label', { class: 'cnew-label' }, 'Мировоззрение'),
-            sel,
-          );
-        })(),
+        field('Имя персонажа', 'name',       st, { placeholder: 'Как зовут героя?' }),
+        field('Имя игрока',    'playerName', st, { placeholder: 'Кто за ним?' }),
+        el('div', { class: 'cnew-field' },
+          el('label', { class: 'cnew-label', for: 'concept-alignment' }, 'Мировоззрение *'),
+          buildAlignmentSelect(st, 'concept-alignment', 'cnew-input cnew-alignment-sel'),
+          el('p', { class: 'cls-choice-hint' }, 'Обязательно для создания персонажа. Концепт можно сохранить как черновик.'),
+        ),
       ),
     ),
 
@@ -363,22 +375,21 @@ function buildConcept(st, go) {
           el('div', { class: 'cnew-portrait-wrap' }, portrait, fileInp),
           physGrid,
         ),
-        field('Описание', 'appearance', st, { rows: 7, placeholder: 'Как выглядит персонаж…' }),
+        field('Описание', 'appearance', st, { required:true, rows: 7, placeholder: 'Как выглядит персонаж…' }),
       ),
       // Характер — возвращён на место
       sec('Характер',
-        field('Черты характера', 'traits', st, { rows: 2, placeholder: 'Привычки, причуды…',          required: true }),
-        field('Идеалы',          'ideals', st, { rows: 2, placeholder: 'Во что верит персонаж…',      required: true }),
-        field('Привязанности',   'bonds',  st, { rows: 2, placeholder: 'Люди, места, предметы…',      required: true }),
-        field('Слабости',        'flaws',  st, { rows: 2, placeholder: 'Пороки, страхи…',             required: true }),
+        field('Черты характера', 'traits', st, { required:true, rows: 2, placeholder: 'Привычки, причуды…' }),
+        field('Идеалы',          'ideals', st, { rows: 2, placeholder: 'Во что верит персонаж…' }),
+        field('Привязанности',   'bonds',  st, { rows: 2, placeholder: 'Люди, места, предметы…' }),
+        field('Слабости',        'flaws',  st, { rows: 2, placeholder: 'Пороки, страхи…' }),
       ),
     ),
 
     // ── Блоки на всю ширину ───────────────────────────────────────────────────
     el('div', { class: 'cnew-sec' },
       el('p', { class: 'cnew-sec-title' },
-        'Предыстория',
-        el('span', { class: 'cnew-required-mark' }, ' *'),
+        'Биография (по желанию)',
       ),
       field('', 'backstory', st, { rows: 6, placeholder: 'История до начала приключений…' }),
     ),
@@ -420,11 +431,13 @@ function hasExpertiseStep(st) {
 /** Шаг после «Предыстории». */
 function stepAfterBackground(st) { return hasExpertiseStep(st) ? 'expertise' : 'stats'; }
 
+function missingConcept(st) {
+  return [['alignment','мировоззрение'], ['appearance','описание'], ['traits','черты характера']]
+    .filter(([key]) => !st[key]?.trim()).map(([,label]) => label);
+}
 function isConceptDone(st) {
   return !!(
-    st.name?.trim() && st.playerName?.trim() && st.alignment?.trim() &&
-    st.traits?.trim() && st.ideals?.trim() && st.bonds?.trim() && st.flaws?.trim() &&
-    st.backstory?.trim()
+    st._existingActive || !missingConcept(st).length
   );
 }
 function isMechDone(st) {
@@ -446,7 +459,7 @@ function splitProfList(str) {
   return str && str !== 'нет' ? str.split(', ').map(x => x.trim()).filter(Boolean) : [];
 }
 
-function buildCharacterGrants(st) {
+function buildCharacterGrants(st, { includeBackground = true } = {}) {
   const g = [];
   const cls = st.mecClass || null;
   const prof = CLASS_PROF_DATA[cls] || {};
@@ -496,7 +509,7 @@ function buildCharacterGrants(st) {
     const raceName = st.mecRace.split('::')[1];
     const raceId = raceIdByName(raceName);
     const subId = st.mecSubrace ? subraceIdByName(raceId, st.mecSubrace) : null;
-    const raceDesc = _resolveRaceDesc(raceName);
+    const raceDesc = mecRaceDescription(st);
     for (const v of mecRaceBaseLanguages(raceDesc)) g.push(grant('language', v, 'race', raceId));
     for (const [k, v] of Object.entries(mecRacialAsi(st))) {
       if (v) g.push(grant('asi', `${k}+${v}`, subId ? 'subrace' : 'race', subId || raceId));
@@ -512,7 +525,7 @@ function buildCharacterGrants(st) {
     for (const v of st.mecRaceSkills || [])   g.push(grant('skill', v, subId ? 'subrace' : 'race', subId || raceId, { kind: 'choice', slot: 'race_skills' }));
     const choices = st.mecRaceChoices || {}, devices = st.mecDeviceChoices || {};
     const subTraitTitles = new Set(((raceDesc?.subraces || []).find(sd => sd.name === st.mecSubrace)?.traits || []).map(t => t.title));
-    for (const t of mecActiveRaceTraits(raceName, st.mecSubrace)) {
+    for (const t of mecActiveRaceTraits(st)) {
       const [srcType, srcId] = subTraitTitles.has(t.title) && subId ? ['subrace', subId] : ['race', raceId];
       if (t.choice) {
         for (const v of (choices[t.title] || []).filter(Boolean)) {
@@ -540,6 +553,10 @@ function buildCharacterGrants(st) {
     // П10 (ТЗ 4.4.3 ⑤а, п. 3, 5): выборы внутри черты — языки, оружие, навыки/инструменты
     for (const id of mecFeatIds(st)) {
       const ch = (st.mecFeatChoices || {})[id] || {};
+      for (const v of (ch.maneuvers || []).filter(Boolean)) g.push(grant('feature', v, 'feat', id, { kind: 'choice', slot: 'feat_maneuver' }));
+      if (ch.dcStat) g.push(grant('feature', ch.dcStat, 'feat', id, { kind: 'choice', slot: 'feat_maneuver_dc' }));
+      if (ch.damage) g.push(grant('feature', 'Стихийный адепт: '+ch.damage, 'feat', id, { kind: 'choice', slot: 'feat_damage' }));
+
       for (const v of (ch.languages || []).filter(Boolean)) g.push(grant('language', v, 'feat', id, { kind: 'choice', slot: 'feat_languages' }));
       for (const v of (ch.weapons || []).filter(Boolean))   g.push(grant('weapon', v, 'feat', id, { kind: 'choice', slot: 'feat_weapons' }));
       for (const k of (ch.skillsOrTools || []).filter(Boolean)) {
@@ -549,10 +566,12 @@ function buildCharacterGrants(st) {
     }
   }
   // ── Предыстория
-  const bg = mecBgObj(st);
+  const bg = includeBackground ? mecBgObj(st) : null;
   if (bg) {
     const bgId = backgroundIdByName(bg.name);
     for (const v of mecBgSkills(st)) g.push(grant('skill', v, 'background', bgId));
+    for (const language of bg.languages || []) g.push(grant('language', language, 'background', bgId));
+    if (bg.grantedFeat) g.push(grant('feat', bg.grantedFeat, 'background', bgId));
     const fixedTools = bg.tools || [];
     for (const v of fixedTools) g.push(grant('tool', v, 'background', bgId));
     // B-21 (ТЗ «Свой ключ у каждого выбора шага»): у каждого выбора предыстории свой слот background_<пул>:<индекс>
@@ -562,7 +581,7 @@ function buildCharacterGrants(st) {
   }
   // ── «Озёра», правило 3: замена владения, выданного двумя источниками (st.mecPoolReplace)
   for (const [key, r] of Object.entries(st.mecPoolReplace || {})) {
-    if (!r?.value) continue;
+    if (!r?.value || (!includeBackground && r.step === 'background')) continue;
     const pool = key.split(':')[0];
     const src = r.step === 'class' ? ['class', cls] : r.step === 'race'
       ? ['race', st.mecRace ? raceIdByName(st.mecRace.split('::')[1]) : null]
@@ -626,7 +645,10 @@ async function saveCharToDB(st, status) {
     classVariant: clsVariant(st),
     subclassId:   subObj?.id || null,
     raceId,
-    subraceId:    raceId && st.mecSubrace ? subraceIdByName(raceId, st.mecSubrace) : null,
+    raceSource: st.mecRace?.split('::')[0] || null,
+    raceVariant: st.mecSubrace || null,
+    raceSize: mecRaceSize(st),
+    subraceId:    raceId && st.mecSubrace ? (mecRaceDescription(st)?.subraces?.find(row => row.name === st.mecSubrace)?.id || subraceIdByName(raceId, st.mecSubrace)) : null,
     backgroundId: bgName ? backgroundIdByName(bgName) : null,
     // schemaVersion 5 (B-22): умение предыстории — ссылка на умение предыстории PHB или своё (с Мастером)
     backgroundFeature: !bgName ? null : bgName !== 'Собственная предыстория' ? { from: bgName }
@@ -680,9 +702,18 @@ const SOURCEBOOKS = {
     { id: 'MOT',  name: 'Mythic Odysseys of Theros',             desc: 'Греческий сеттинг — расы и подклассы.' },
     { id: 'GGR',  name: 'Guildmasters’ Guide to Ravnica',        desc: 'Сеттинг Равники — расы и гильдии.' },
     { id: 'RLW',  name: 'Eberron: Rising from the Last War',     desc: 'Сеттинг Эберрона — расы и подклассы.' },
+    { id: 'IDRotF', name: 'Icewind Dale: Rime of the Frostmaiden', desc: 'Долина Ледяного Ветра.' },
+    { id: 'EGW',  name: 'Explorer’s Guide to Wildemount',     desc: 'Предыстории и правила Дикогорья.' },
     { id: 'SAS',  name: 'Spelljammer: Adventures in Space',      desc: 'Космические расы и правила.' },
     { id: 'AI',   name: 'Acquisitions Incorporated',             desc: 'Корпоративные правила и подкласс.' },
     { id: 'POA',  name: 'Princes of the Apocalypse',             desc: 'Приключение с доп. заклинаниями и предметами.' },
+    { id: 'TOA', name: 'Tomb of Annihilation', desc: 'Приключение в Чульте.' },
+    { id: 'BGDIA', name: 'Baldur’s Gate: Descent into Avernus', desc: 'Врата Балдура и Авернус.' },
+    { id: 'GOS', name: 'Ghosts of Saltmarsh', desc: 'Морские приключения.' },
+    { id: 'PAM', name: 'Planescape: Adventures in the Multiverse', desc: 'Сигил и Внешние планы.' },
+    { id: 'BGG', name: 'Bigby Presents: Glory of the Giants', desc: 'Великаны и их наследие.' },
+    { id: 'DSDQ', name: 'Dragonlance: Shadow of the Dragon Queen', desc: 'Кринн и Война Копья.' },
+    { id: 'BMT', name: 'The Book of Many Things', desc: 'Колода многих вещей и связанные предыстории.' },
     { id: 'TP',   name: 'Tortle Package',                        desc: 'Раса Черепахолюдей.' },
     { id: 'OGA',  name: 'One Grung Above',                       desc: 'Раса Грунг.' },
     { id: 'LR',   name: 'Locathah Rising',                       desc: 'Раса Локата.' },
@@ -712,6 +743,27 @@ function showSrcTip(e, src) {
   _srcTip.style.top  = top + 'px';
 }
 function hideSrcTip() { _srcTip?.remove(); _srcTip = null; }
+
+function classTooltip(trigger, id, text) {
+  const tip = el('span', { id, role: 'tooltip', popover: 'manual', class: 'src-tip cls-hover-tip' }, text);
+  const wrap = el('span', { class: 'cls-tip-anchor' }, trigger, tip);
+  trigger.setAttribute('aria-describedby', id);
+  const show = () => {
+    if (!tip.matches(':popover-open')) tip.showPopover();
+    const rect = trigger.getBoundingClientRect();
+    const top = rect.bottom + tip.offsetHeight + 8 > window.innerHeight
+      ? rect.top - tip.offsetHeight - 6 : rect.bottom + 6;
+    tip.style.top = Math.max(8, top) + 'px';
+    tip.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - tip.offsetWidth - 8)) + 'px';
+  };
+  const hide = () => tip.hidePopover();
+  wrap.addEventListener('pointerenter', show);
+  wrap.addEventListener('pointerleave', () => { if (!trigger.matches(':focus-visible')) hide(); });
+  trigger.addEventListener('focus', show);
+  trigger.addEventListener('blur', () => { if (!wrap.matches(':hover')) hide(); });
+  trigger.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
+  return wrap;
+}
 
 // ─── Mechanics: progress bar ──────────────────────────────────────────────────
 
@@ -813,7 +865,7 @@ function mecDeriveCtx(st, inv, stats, profs) {
     classId: st.mecClass || null, subclassId: st.mecSubclass || null,
     fightingStyle: (st.mecClassChoices || {}).fighting_style || null,
     items: inv, stats, profs,
-    raceName: st.mecRace ? st.mecRace.split('::')[1] : null, subraceName: st.mecSubrace || null,
+    raceName: st.mecRace?.split('::')[1] || null, raceSource: st.mecRace?.split('::')[0], subraceName: st.mecSubrace || null,
     feats: mecFeatIds(st), // П9: «Подвижный» +10 фт.
   };
 }
@@ -835,7 +887,7 @@ function mecDragonAncestry(st) {
 function mecDragonAncestryInfo(st) {
   const color = mecDragonAncestry(st);
   if (!color) return null;
-  const t = (_resolveRaceDesc(st.mecRace.split('::')[1])?.traits || []).find(x => x.recordAs === 'dragonAncestry');
+  const t = (mecRaceDescription(st)?.traits || []).find(x => x.recordAs === 'dragonAncestry');
   const d = t?.devices?.find(x => x.name === color);
   if (!d) return null;
   const m = d.text.match(/Вид урона: ([^.]+)\. Оружие дыхания: (.+?) \(спасбросок ([^)]+)\)/) || [];
@@ -975,25 +1027,31 @@ function buildFeatCard(st, id, rerender) {
   if (c.damage && !hasSpellStep(st)) parts.push(featDamagePicker(st, id, rerender)); // без шага «Заклинания» — здесь
   else if (c.damage) parts.push(el('p', { class: 'cls-choice-hint' }, 'Вид урона черты выберете на шаге «Заклинания».'));
   return el('div', { class: 'feat-card' },
-    el('details', { class: 'feat-card-text' },
-      el('summary', {}, `Текст черты «${feat.name}»`),
-      ...feat.text.map(t => el('p', {}, t)),
-      feat.note ? el('p', { class: 'feat-note' }, el('b', {}, 'Пояснение dnd.su: '), feat.note) : null,
-      el('a', { class: 'spl-link', href: feat.url, target: '_blank', rel: 'noopener' }, 'на dnd.su ↗')),
+    el('div', { class: 'feat-card-text' },
+      el('h4', {}, 'Черта «' + feat.name + '»'),
+      ...feat.text.map(t => el('p', {}, t))),
     ...parts);
 }
 
 /** B-34: строка параметров карточки заклинания (изменённые умением — подсвечены) + строка «Для вас (…): …». */
-function spellParamsEls(st, sp) {
+function spellParamsEls(st, sp, { emphasizeConcentration = false, compactReaction = false } = {}) {
   const mods = mecSpellMods(st, sp);
   const hi = { castingTime: mods.some(m => m.params.castingTime), range: mods.some(m => m.params.range) };
-  const parts = [['castingTime', sp.castingTime], ['range', sp.range], ['duration', sp.duration]].filter(([, v]) => v);
-  const params = el('div', { class: 'spl-params' }, ...parts.flatMap(([k, v], i) => [
-    i ? ' · ' : null,
-    hi[k] ? el('span', { class: 'spl-param-mod', title: 'Для вас меняется — см. ниже' }, v) : v,
-  ]).filter(x => x !== null));
+  const castingTime = (compactReaction && spellReaction(sp)?.[1]) || sp.castingTime;
+  const parts = [['castingTime', castingTime], ['range', sp.range], ['duration', sp.duration]].filter(([, v]) => v);
+  const params = el('div', { class: 'spl-params' }, ...parts.flatMap(([k, v], i) => {
+    const split = emphasizeConcentration && k === 'duration' && sp.concentration
+      ? v.match(/^(Концентрация)(.*)$/i) : null;
+    const value = split ? [el('strong', { class: 'final-spell-concentration' }, split[1]), split[2]] : v;
+    return [i ? ' · ' : null,
+      hi[k] ? el('span', { class: 'spl-param-mod', title: 'Для вас меняется — см. ниже' }, value) : value];
+  }));
   const modEls = mods.map(m => el('div', { class: 'spl-mod' }, el('b', {}, `Для вас (${m.src}): `), m.text.replace(/^Для вас /, '')));
   return [params, ...modEls];
+}
+
+function openCreationSpell(st, spell, opener) {
+  openSpellRules(spell, opener, { params: spellParamsEls(st, spell, { compactReaction: true, emphasizeConcentration: true }) });
 }
 
 function buildFinalStep(st, goMech, go) {
@@ -1003,12 +1061,6 @@ function buildFinalStep(st, goMech, go) {
     const cur = document.querySelector('.final-body');
     if (cur) cur.replaceWith(buildFinalStep(st, goMech, go));
   }).catch(() => {});
-  const ALIGNMENTS = [
-    'Законопослушный добрый',    'Нейтральный добрый',     'Хаотичный добрый',
-    'Законопослушный нейтральный','Истинно нейтральный',   'Хаотичный нейтральный',
-    'Законопослушный злой',      'Нейтральный злой',       'Хаотичный злой',
-  ];
-
   const clsObj   = CLASS_DATA.find(c => c.id === st.mecClass);
   const clsName  = clsObj?.name ?? null;
   const bgName   = st.mecBackground ? st.mecBackground.split('::')[1] : null;
@@ -1034,12 +1086,7 @@ function buildFinalStep(st, goMech, go) {
     inp.addEventListener('input', () => { st[field] = inp.value; scheduleSave(st); });
     return inp;
   }
-  const alignSel = el('select', { class: 'final-inp final-select' },
-    el('option', { value: '' }, 'Не выбрано'),
-    ...ALIGNMENTS.map(a => el('option', { value: a }, a)),
-  );
-  alignSel.value = st.alignment || '';
-  alignSel.addEventListener('change', () => { st.alignment = alignSel.value; scheduleSave(st); });
+  const alignSel = buildAlignmentSelect(st, 'final-alignment', 'final-inp final-select');
 
   const identSec = el('div', { class: 'final-ident' },
     el('div', { class: 'final-ident-field is-name' },
@@ -1051,7 +1098,7 @@ function buildFinalStep(st, goMech, go) {
       textField('playerName', 'Имя игрока'),
     ),
     el('div', { class: 'final-ident-field' },
-      el('label', { class: 'final-field-label' }, 'Мировоззрение'),
+      el('label', { class: 'final-field-label', for: 'final-alignment' }, 'Мировоззрение'),
       alignSel,
     ),
   );
@@ -1078,21 +1125,59 @@ function buildFinalStep(st, goMech, go) {
   }
 
   // ── Overview (class / race / background) ────────────────────────────────
-  function overviewCard(label, value, step, extra = {}) {
-    const card = el('div', { class: `final-card${extra.ref ? ' is-ref' : ''}` },
-      el('span', { class: 'final-card-label' }, label, extra.info || null),
-      el('span', { class: `final-card-value${!value ? ' is-empty' : ''}` }, value ?? '—'),
-      extra.meta ? el('span', { class: 'final-card-meta' }, extra.meta) : null,
+  function finalDescription(title, nodes, opener) {
+    openCreationRuleDialog(title, opener).body.append(
+      el('h2', { class: 'cls-rules-title' }, title),
+      ...nodes.filter(Boolean),
+    );
+  }
+  function descriptionText(text) {
+    return text ? el('p', { class: 'cls-rules-p' }, text) : null;
+  }
+  function catalogRules(kind, name) {
+    return name ? el('button', { type: 'button', class: 'btn btn-ghost btn-sm',
+      onClick: event => showCompendiumByName(kind, name, event.currentTarget),
+    }, 'Полная запись в справочнике') : null;
+  }
+  function overviewCard(label, value, step, nodes) {
+    const name = el('button', { type: 'button', class: 'final-card-value final-card-open', 'aria-haspopup': 'dialog' }, value ?? '—');
+    name.disabled = !value;
+    return el('div', { class: 'final-card is-' + step, onClick: event => {
+      if (value && !event.target.closest('.final-edit-btn')) finalDescription(value, nodes, name);
+    } },
+      el('span', { class: 'final-card-label' }, label),
+      name,
       editBtn(step),
     );
-    return card;
   }
-  const bgFeat = mecBgFeature(st); // B-22: у «Собственной» — выбранное умение (или своё, с Мастером)
-  const bgInfo = bgFeat ? tipOn(el('span', { class: 'cls-info-btn final-info' }, 'i'), `Умение: ${bgFeat.title}`, bgFeat.paras.join(' ') || 'Своё умение — с разрешения Мастера.') : null;
+  const bgFeat = mecBgFeature(st);
+  const bg = mecBgObj(st);
+  const subclass = clsSubclassObj(st);
+  const planned = !subclass && SUBCLASS_DESCRIPTIONS[st.mecSubclassPreview]?.class === clsName
+    ? st.mecSubclassPreview : null;
+  const raceDesc = mecRaceDescription(st);
+  const subraceDesc = raceDesc?.subraces?.find(row => row.name === subrace);
   const overviewRow = el('div', { class: 'final-overview' },
-    overviewCard('Класс',      DV.classLabel(clsName, clsSubclassObj(st)?.name), 'class'), // B-32
-    overviewCard('Раса',       DV.raceLabel(raceName, subrace, mecDragonAncestry(st)), 'race'), // B-24
-    overviewCard('Предыстория', bgName, 'background', { ref: true, info: bgInfo, meta: bgName ? 'справочно · владения — в блоке «Владения»' : null }),
+    overviewCard('Класс', DV.classLabel(clsName, subclass?.name), 'class', [
+      descriptionText(clsObj?.desc),
+      catalogRules('classes', clsName),
+      subclass || planned ? el('h3', { class: 'cls-rules-h' }, (planned
+        ? 'Специализация с ' + (SUBCLASS_LEVEL[st.mecClass] || 3) + '-го уровня: '
+        : 'Подкласс: ') + (subclass?.name || planned)) : null,
+      descriptionText(subclass?.desc || SUBCLASS_DESCRIPTIONS[subclass?.name || planned]?.description),
+    ]),
+    overviewCard('Раса', DV.raceLabel(raceName, subrace, mecDragonAncestry(st)), 'race', [
+      descriptionText(raceDesc?.description),
+      descriptionText(subraceDesc?.description),
+      catalogRules('species', raceDesc?.originalName || raceName),
+    ]),
+    overviewCard('Предыстория', bgName, 'background', [
+      descriptionText(bg?.desc),
+      catalogRules('backgrounds', bg?.nameEn || bgName),
+      bgFeat ? el('h3', { class: 'cls-rules-h' }, bgFeat.title) : null,
+      ...(bgFeat?.paras || []).map(paragraph => typeof paragraph === 'string'
+        ? descriptionText(paragraph) : renderRuleBlocks([paragraph])[0]),
+    ]),
   );
 
   // ── Stats + Skills (ab-block style, read-only) ───────────────────────────
@@ -1155,13 +1240,14 @@ function buildFinalStep(st, goMech, go) {
       return row;
     });
 
-    if (key === 'wis') {
+    const passive = key === 'wis' ? ['perception', 'Восприятие'] : key === 'int' ? ['investigation', 'Расследование'] : null;
+    const passiveBonus = passive ? FM.featPassive(mecFeatIds(st), passive[0]) : 0;
+    if (passive && (key === 'wis' || passiveBonus)) {
       skillEls.push(el('div', { class: 'skill-row locked passive-row' },
-        el('div',  { class: 'sk-cb sk-cb-passive' }),
-        el('span', { class: 'sk-name' }, 'Пасс. Внимательность'),
-        el('div',  { class: 'sk-bonus-wrap' },
-          el('span', { class: 'sk-bonus' }, String(10 + mod + skillPB('Восприятие') + FM.featPassive(mecFeatIds(st), 'perception'))), // П9
-        ),
+        el('div', { class: 'sk-cb sk-cb-passive' }),
+        el('span', { class: 'sk-name' }, 'Пасс. ' + passive[1]),
+        el('div', { class: 'sk-bonus-wrap' },
+          el('span', { class: 'sk-bonus' }, String(10 + mod + skillPB(passive[1]) + passiveBonus))),
       ));
     }
 
@@ -1171,9 +1257,9 @@ function buildFinalStep(st, goMech, go) {
     );
   }
 
-  const absSec = el('div', { class: 'final-section' },
+  const absSec = el('section', { class: 'final-section final-abilities', 'aria-labelledby': 'final-abilities-heading' },
     el('div', { class: 'final-section-hd' },
-      el('span', { class: 'final-section-title' }, 'Характеристики и навыки'),
+      el('h3', { class: 'final-section-title', id: 'final-abilities-heading' }, 'Характеристики и навыки'),
       editBtn('stats'),
     ),
     el('div', { class: 'mech-stats-grid final-abs-grid' }, ...ABILITIES.map(buildFinalAbBlock)),
@@ -1186,15 +1272,16 @@ function buildFinalStep(st, goMech, go) {
   const eqStatus = eqStepStatus(st, eqInv, eqProfsF, eqStatsF);
   const eqRules = makeRulePanel();
   let refreshCombatTiles = null; // B-35 (назначается ниже, после плиток)
-  const equipSec = el('div', { class: 'final-section' },
+  const equipSec = el('section', { class: 'final-section final-equipment', 'aria-labelledby': 'final-equip-heading' },
     el('div', { class: 'final-section-hd' },
-      el('span', { class: 'final-section-title' }, 'Снаряжение'),
+      el('h3', { class: 'final-section-title', id: 'final-equip-heading' }, 'Снаряжение'),
       el('span', { class: 'final-equip-mode' }, eqQ.mode === 'purchase' ? 'Закуп' : 'Стандарт'),
       editBtn('equipment'),
     ),
     eqStatus.ok ? null : el('p', { class: 'eq-ac-warn' }, `⚠️ ${eqStatus.reason} — шаг «Снаряжение».`),
     buildInventoryView({
-      entries: eqInv, coins: eqCoins(st), stats: eqStatsF, profs: eqProfsF, rules: eqRules, acTotal: false, size: mecRaceSize(st),
+      entries: eqInv, coins: eqCoins(st), stats: eqStatsF, profs: eqProfsF, rules: eqRules, compact: true, acTotal: false, size: mecRaceSize(st),
+      openItem: (title, nodes, opener) => openCreationRuleDialog(title, opener).body.append(...nodes),
       acExtra: entries => classArmorClass(st, entries, eqStatsF, eqProfsF).base.warnings.filter(w => w.kind === 'ac-lower'), // B-35
       onToggle: entries => {
         for (const cat of ['armor', 'shield']) {
@@ -1208,123 +1295,140 @@ function buildFinalStep(st, goMech, go) {
   );
 
   // ── Боевые параметры (v0.39, B-11): КД с умениями класса 1 ур., хиты, инициатива, скорость… ──
-  const dexM = fMod('dex'), conM = fMod('con'), wisM = fMod('wis');
+  const dexM = fMod('dex'), conM = fMod('con');
   const acF = classArmorClass(st, eqInv, eqStatsF, eqProfsF);
-  const acBase = acF.base;
   const hpDie = CLASS_HP_DIE[clsName] || 8;
   const hpBonus = hpBonusPerLevel(st, fGrants);
   const hpMax = Math.max(1, hpDie + conM + hpBonus);
   const alert = fGrants.some(g => g.pool === 'feat' && g.value === 'alert');
   const initV = dexM + (alert ? 5 : 0);
-  const speedTile = inv => { // П2/B-27: скорость — общий расчёт (тот же, что на листе)
-    const sp = DV.speedFor(mecDeriveCtx(st, inv, eqStatsF, eqProfsF));
-    return tile(sp.value, 'Скорость', 'фт.', 'Скорость', sp.note);
-  };
-  const acTile = c => tile(c.ac, 'КД', c.base.armor ? c.base.armor.name : 'без доспеха', `КД ${c.ac} = ${c.how}`, c.src + ' «Надет / снят» — в блоке «Снаряжение».', 'is-main');
-  const featIdsF = mecFeatIds(st);
-  const percFeat = FM.featPassive(featIdsF, 'perception'), invFeat = FM.featPassive(featIdsF, 'investigation'); // П9: «Внимательный»
-  const percP = 10 + wisM + skillPB('Восприятие') + percFeat;
-  function tile(v, k, sub, tipTitle = null, tipText = null, cls = '') {
-    const t = el('div', { class: `final-tile ${cls}`.trim() },
-      el('span', { class: 'final-tile-v' }, String(v)),
+  function movementTiles(inv) {
+    const speed = DV.speedFor(mecDeriveCtx(st, inv, eqStatsF, eqProfsF));
+    const modes = [['Пешком', speed.value], ['Лазание', speed.climb], ['Полёт', speed.fly], ['Плавание', speed.swim]];
+    return modes.filter(([, value]) => Number.isFinite(value)).map(([label, value]) => {
+      const mode = el('span', { class: 'final-movement-mode' },
+        el('span', { class: 'final-tile-k' }, label),
+        el('strong', {}, `${value} фт.`));
+      return label === 'Пешком' ? tipOn(mode, 'Скорость ходьбы', speed.note) : mode;
+    });
+  }
+  const acTile = c => tile(c.ac, 'Класс доспеха', c.base.armor ? c.base.armor.name : 'без доспеха',
+    `Класс доспеха ${c.ac} = ${c.how}`, c.src + ' «Надет / снят» — в блоке «Снаряжение».');
+  function tile(v, k, sub, tipTitle = null, tipText = null, { style = '', unit = '', quantity = '' } = {}) {
+    const t = el('div', { class: `final-tile ${style}`.trim() },
       el('span', { class: 'final-tile-k' }, k),
+      el('span', { class: 'final-tile-v' }, String(v), unit ? el('small', { class: 'final-tile-unit' }, ' ' + unit) : null),
+      quantity ? el('span', { class: 'final-tile-quantity' }, quantity) : null,
       sub ? el('span', { class: 'final-tile-s' }, sub) : null);
     return tipText ? tipOn(t, tipTitle, tipText) : t;
   }
-  let combatTilesEl = null;
+  const armorTile = acTile(acF);
   const combatTiles = [
-    acTile(acF),
-    tile(hpMax, 'Хиты', 'максимум', `Хиты ${hpMax}`, `${hpDie} (кость хитов на 1 ур.) + ТЕЛ (${signNum(conM)})${hpBonus ? ` + ${hpBonus} (прибавка за уровень: дварфийская выдержка / «Крепкий» / подкласс)` : ''}.`, 'is-main'),
-    tile(`1к${hpDie}`, 'Кость хитов', '×1'),
-    tile(signNum(initV), 'Инициатива', alert ? 'ЛОВ + «Бдительный»' : 'ЛОВ'),
-    speedTile(eqInv),
-    tile(signNum(PB), 'Бонус мастерства', '1 ур.'),
-    tile(percP, 'Пасс. внимат.', (expertSet.has(PL.norm('Восприятие')) && skillGrant.has(PL.norm('Восприятие')) ? '10 + Восприятие (×2)' : '10 + Восприятие') + (percFeat ? ` + ${percFeat}` : ''),
-      percFeat ? `Пасс. внимательность ${percP}` : null, percFeat ? `10 + Восприятие (${signNum(wisM + skillPB('Восприятие'))}) + ${percFeat} («Внимательный»: «Вы получаете бонус +5 к пассивной проверке Мудрости (Восприятие) и пассивной проверке Интеллекта (Расследование).»)` : null),
+    armorTile,
+    tile(hpMax, 'Хиты', null, `Хиты ${hpMax}`, `${hpDie} (кость хитов на 1 ур.) + ТЕЛ (${signNum(conM)})${hpBonus ? ` + ${hpBonus} (прибавка за уровень: дварфийская выдержка / «Крепкий» / подкласс)` : ''}.`),
+    tile(`1к${hpDie}`, 'Кость хитов', null, null, null, { style: 'is-class', quantity: '×1' }),
+    tile(signNum(initV), 'Инициатива', null, 'Инициатива',
+      `Модификатор Ловкости (${signNum(dexM)})${alert ? ' + 5 от черты «Бдительный»' : ''}.`, { style: 'is-ability' }),
+    tile(signNum(PB), 'Бонус мастерства'),
   ];
-  if (invFeat) { // П9 (решение 2026-10-09): «Пасс. расслед.» — только у персонажей с «Внимательным»
-    const invP = 10 + fMod('int') + skillPB('Расследование') + invFeat;
-    combatTiles.push(tile(invP, 'Пасс. расслед.', `10 + Расследование + ${invFeat}`, `Пасс. расследование ${invP}`,
-      `10 + Расследование (${signNum(fMod('int') + skillPB('Расследование'))}) + ${invFeat} («Внимательный»).`));
-  }
+  const sightTiles = [];
   const dvF = mecDarkvision(st); // B-33: тёмное зрение — одна плитка, наибольшая дальность
-  if (dvF) combatTiles.push(tile(dvF.ft, 'Тёмное зрение', 'фт.', `Тёмное зрение ${dvF.ft} фт.`,
-    `${dvF.sources.map(x => `${x.label}: ${x.ft} фт.`).join('; ')}. Берётся наибольшая дальность, не сумма.`
-    + (dvF.replaced ? ' «Превосходное тёмное зрение» заменяет «Тёмное зрение».' : '')));
-  combatTilesEl = el('div', { class: 'final-tiles' }, ...combatTiles);
-  // B-35: после «надет/снят» в блоке «Снаряжение» — плитки КД и скорости сразу (индексы 0 и 4 в combatTiles)
+  if (dvF) {
+    const colors = new Set(dvF.sources.filter(source => source.ft === dvF.ft)
+      .map(source => source.trait ? 'is-race' : 'is-class'));
+    sightTiles.push(tile(dvF.ft, 'Тёмное зрение', null, `Тёмное зрение ${dvF.ft} фт.`,
+      `${dvF.sources.map(x => `${x.label}: ${x.ft} фт.`).join('; ')}. Берётся наибольшая дальность, не сумма.`
+      + (dvF.replaced ? ' «Превосходное тёмное зрение» заменяет «Тёмное зрение».' : ''),
+      { style: colors.size === 1 ? [...colors][0] : '', unit: 'фт.' }));
+  }
+  const movementRow = el('div', { class: 'final-movement-row', role: 'group', 'aria-label': 'Скорости' },
+    ...movementTiles(eqInv));
+  let currentArmorTile = armorTile;
   refreshCombatTiles = entries => {
-    const c = classArmorClass(st, entries, eqStatsF, eqProfsF);
-    const kids = combatTilesEl.children;
-    kids[0]?.replaceWith(acTile(c));
-    kids[4]?.replaceWith(speedTile(entries));
+    const next = acTile(classArmorClass(st, entries, eqStatsF, eqProfsF));
+    currentArmorTile.replaceWith(next);
+    currentArmorTile = next;
+    movementRow.replaceChildren(...movementTiles(entries));
   };
-  let magicTiles = [];
-  if (hasSpellStep(st)) {
-    const { res: mRes, picks: mPicks } = spellState(st);
-    const cSec = mRes.sections.find(x => x.type === 'class');
+  const { res: sRes, picks: sPicks } = spellState(st);
+  const showSpells = !!st.mecClass && hasSpellSources(sRes);
+  const magicTiles = [];
+  if (showSpells) {
+    const abilities = new Set();
+    const cantripIds = new Set();
+    for (const section of sRes.sections) {
+      const activeIds = section.groups.flatMap(group => group.kind === 'fixed'
+        ? group.fixed.filter(entry => entry.from <= 1).map(entry => entry.spell.id)
+        : sPicks[group.key] || []);
+      const stat = section.stat || section.classPicker?.stat;
+      if (activeIds.length && stat) abilities.add(stat);
+      for (const id of activeIds) if (getSpellById(id)?.level === 0) cantripIds.add(id);
+    }
+    for (const stat of abilities) {
+      const sm = fMod(stat), statS = STAT_SHORT_SG[stat];
+      const source = abilities.size > 1 ? STAT_LABEL_SG[stat] : null;
+      magicTiles.push(tile(8 + PB + sm, 'Сложность спасброска от заклинаний', source, 'Сложность спасброска от заклинаний', `8 + бонус мастерства (${signNum(PB)}) + ${statS} (${signNum(sm)}).`));
+      magicTiles.push(tile(signNum(PB + sm), 'Бонус атаки заклинанием', source, 'Бонус атаки заклинанием', `Бонус мастерства (${signNum(PB)}) + ${statS} (${signNum(sm)}).`));
+    }
+    const cSec = sRes.sections.find(x => x.type === 'class');
     if (cSec) {
-      const cfg = cSec.cfg, sm = spellProfile(st).mods[cfg.stat] ?? 0;
-      const statS = STAT_SHORT_SG[cfg.stat];
-      magicTiles.push(tile(8 + PB + sm, 'Сл спасброска', 'от заклинаний', 'Сл спасброска', `8 + бонус мастерства (${signNum(PB)}) + ${statS} (${signNum(sm)}).`));
-      magicTiles.push(tile(signNum(PB + sm), 'Бонус атаки', 'заклинанием', 'Бонус атаки заклинанием', `Бонус мастерства (${signNum(PB)}) + ${statS} (${signNum(sm)}).`));
       const cols = PROG_COLS[st.mecClass] || [], vals = PROG_VALS[st.mecClass] || [];
       const si = cols.indexOf('Ячейки заклинаний'), li = cols.indexOf('Уровень ячеек');
       const slots = si >= 0 ? vals[si]?.[0] : null;
-      if (slots && slots !== '—') magicTiles.push(tile(slots, `Ячейки ${li >= 0 ? vals[li]?.[0] : 1} круга`, st.mecClass === 'warlock' ? 'восст. — кор. отдых' : 'восст. — прод. отдых'));
-      const gCan = cSec.groups.find(g => g.grant?.slot === 'cantrips');
-      if (gCan) magicTiles.push(tile(gCan.count, 'Заговоры', 'известно'));
+      if (slots && slots !== '—') magicTiles.push(tile(slots, `Ячейки ${li >= 0 ? vals[li]?.[0] : 1} круга`, st.mecClass === 'warlock' ? 'Восстановление: короткий отдых' : 'Восстановление: продолжительный отдых'));
       const gPrep = cSec.groups.find(g => g.grant?.slot === 'prepared');
       const gBook = cSec.groups.find(g => g.grant?.slot === 'spellbook');
       const gKnown = cSec.groups.find(g => g.grant?.slot === 'spells');
       if (gPrep) {
-        const have = (mPicks[gPrep.key] || []).length;
+        const have = (sPicks[gPrep.key] || []).length;
         const short = (gPrep.formula || '').replace(/\s*=\s*\d+$/, '').replace('уровень', 'ур.').replace(/ ½ уровня \(вниз\) \d+/, ' ½ ур.');
         magicTiles.push(tile(`${have} / ${gPrep.count}`, 'Подготовлено', short, `Максимум подготовленных: ${gPrep.count}`,
           `${gPrep.formula || ''}. ${gBook ? 'Выбираются из книги заклинаний' : 'Выбираются из списка класса'}; менять — после продолжительного отдыха.`));
       }
-      if (gKnown) magicTiles.push(tile(gKnown.count, 'Известно', 'заклинаний 1 круга'));
+      if (gKnown) magicTiles.push(tile(gKnown.count, 'Заклинания 1-го круга'));
       if (gBook) {
-        const book = mPicks[gBook.key] || [], prep = new Set(mPicks[gPrep?.key] || []);
+        const book = sPicks[gBook.key] || [], prep = new Set(sPicks[gPrep?.key] || []);
         magicTiles.push(tile(book.length, 'В книге', 'заклинаний 1 круга'));
         const rit = book.filter(id => !prep.has(id) && getSpellById(id)?.ritual);
         if (rit.length) {
           const rt = ritualRuleText(className_(st)) || '';
           magicTiles.push(tile(rit.length, 'Ритуалы без подготовки', 'из книги, не подготовлены', 'Ритуальное колдовство',
-            `${rt}${rt ? '\n\n' : ''}Не подготовлены, но доступны ритуалом: ${rit.map(id => getSpellById(id)?.name).join(', ')}.`, 'is-ritual'));
+            `${rt}${rt ? '\n\n' : ''}Не подготовлены, но доступны ритуалом: ${rit.map(id => getSpellById(id)?.name).join(', ')}.`, { style: 'is-ritual' }));
         }
       }
     }
+    if (cantripIds.size) magicTiles.push(tile(cantripIds.size, 'Заговоры'));
   }
-  const combatSec = el('div', { class: 'final-section' },
-    el('div', { class: 'final-section-hd' }, el('span', { class: 'final-section-title' }, 'Боевые параметры')),
-    combatTilesEl,
-    magicTiles.length ? el('div', { class: 'final-tiles is-magic' }, ...magicTiles) : null,
-  );
-
   // ── Владения (v0.39): один блок из grants — все источники, подпись источника у значения ──
-  const AB_SHORT2 = { str:'Сила', dex:'Ловкость', con:'Телосложение', int:'Интеллект', wis:'Мудрость', cha:'Харизма' };
-  function srcTag(g) {
-    const t = g.source?.type;
-    if (t === 'class') return el('span', { class: 'final-src is-class' }, 'класс');
-    if (t === 'subclass') return el('span', { class: 'final-src is-class' }, clsSubclassObj(st)?.name || 'подкласс'); // B-32
-    if (t === 'subrace') return el('span', { class: 'final-src is-race' }, DV.subraceFullName(subrace, raceName) || 'подраса'); // B-32
-    if (t === 'race') return el('span', { class: 'final-src is-race' }, 'раса');
-    if (t === 'background') return el('span', { class: 'final-src is-bg' }, bgName || 'предыстория');
-    if (t === 'feat') return el('span', { class: 'final-src is-race' }, FM.featById(g.source.id)?.name || 'черта'); // П9: подпись черты
-    return null;
-  }
+  const sourceMarks = {
+    class: ['class', 'Класс'], subclass: ['class', 'Класс'],
+    race: ['race', 'Раса'], subrace: ['race', 'Раса'], feat: ['race', 'Раса'],
+    background: ['bg', 'Предыстория'],
+  };
   // Тексты dnd.su для владений, которых нет в каталоге снаряжения (100-tools, раздел XGE «Наземный и водный транспорт»)
   const TOOL_EXTRA = {
     'транспорт (водный)': 'Владение водным транспортом охватывает всё, что перемещается по водным путям. (dnd.su, «Инструменты», XGE)',
     'транспорт (наземный)': 'Владение наземным транспортом покрывает широкий спектр вариантов, от колесниц и паланкинов до повозок и телег. (dnd.su, «Инструменты», XGE)',
   };
   function profChip(g, pool, more = []) {
-    const label = pool === 'save' ? (AB_SHORT2[g.value] || g.value) : cap1(String(g.value));
-    const tags = [g, ...more].map(srcTag).filter(Boolean)
-      .filter((t, i, a) => a.findIndex(x => x.textContent === t.textContent) === i); // B-33: один предмет — все источники
-    const chip = el('span', { class: 'final-prof-chip' }, label, ...tags);
-    if ((pool === 'skill' || pool === 'tool') && expertSet.has(PL.norm(g.value))) chip.append(expBadge());
+    const label = cap1(String(g.value));
+    const marks = new Map([g, ...more].map(grant => sourceMarks[grant.source?.type]).filter(Boolean));
+    const sources = [...marks.values()].join(', ');
+    const colors = { class: 'var(--accent)', race: 'var(--col-race)', bg: 'var(--gold-soft)' };
+    const chip = el('span', { class: 'final-prof-chip', title: sources || null }, label);
+    if (marks.size) {
+      chip.append(el('span', { class: 'final-prof-source' }, ' — ' + sources));
+      const shades = [...marks.keys()].map(key => colors[key]);
+      chip.style.setProperty('--source-color', shades[0]);
+      if (shades.length > 1) {
+        const stops = shades.map((color, i) => {
+          const tint = 'color-mix(in srgb, ' + color + ' 12%, var(--surface-2))';
+          return tint + ' ' + (i * 100 / shades.length) + '% ' + ((i + 1) * 100 / shades.length) + '%';
+        });
+        chip.style.backgroundImage = 'linear-gradient(90deg, ' + stops.join(', ') + ')';
+      }
+    }
+    if (pool === 'tool' && expertSet.has(PL.norm(g.value))) chip.append(expBadge());
     if (pool === 'tool') {
       const it = EQ.itemByName(g.value) || EQ.itemByName(EQ.TOOL_RENAMES?.[g.value] || '');
       const extra = TOOL_EXTRA[PL.norm(g.value)];
@@ -1334,7 +1438,7 @@ function buildFinalStep(st, goMech, go) {
     }
     return chip;
   }
-  const PROF_ROWS = [['save', 'Спасброски'], ['skill', 'Навыки'], ['armor', 'Доспехи'], ['weapon', 'Оружие'], ['tool', 'Инструменты'], ['language', 'Языки']];
+  const PROF_ROWS = [['armor', 'Доспехи и щиты'], ['weapon', 'Оружие'], ['tool', 'Инструменты'], ['language', 'Языки']];
   // B-33: оружие сравнивается по предмету каталога («короткие мечи» класса = «короткий меч» расы) — одна строка,
   // название — как у класса, источники — все
   const profKey = (g, pool) => {
@@ -1364,14 +1468,13 @@ function buildFinalStep(st, goMech, go) {
   // П6/П7: B-23 (подкласс — subclass_lvl1_features.js), B-41 (строка ресурса в названии), B-24 (выборы внутри умений),
   // B-33 (тёмное зрение — в плитке, не в «Умениях»)
   const featItems = [];   // { name, src, cls, paras: [строка | {h}] }
-  const rulesParas = full => (full || []).flatMap(b => b.p ? [b.p] : b.h ? [{ h: b.h }] : []);
+  const rulesParas = full => (full || []).map(block => block.p || block);
   const lvlF = 1;
   const resEnv = {
     level: lvlF, pb: PB,
     mods: Object.fromEntries(['str', 'dex', 'con', 'int', 'wis', 'cha'].map(k => [k, fMod(k)])),
     colVal: col => { const i = (PROG_COLS[st.mecClass] || []).indexOf(col); return i < 0 ? null : (PROG_VALS[st.mecClass]?.[i]?.[lvlF - 1] ?? null); },
   };
-  const resName = (key, nm) => resourceTitle(nm, FEATURE_RESOURCES[key], resEnv);
   // Раса и подраса (js/data/race_traits.js — dnd.su; числа/владения/языки — в других блоках)
   const raceIdF = raceName ? raceIdByName(raceName) : null;
   const rt = raceIdF ? RACE_TRAITS[raceIdF] : null;
@@ -1388,11 +1491,13 @@ function buildFinalStep(st, goMech, go) {
       }
       if (anc && t.name === 'Сопротивление урону') paras = [{ h: `Вид урона: ${anc.damage}` }, ...paras];
       const isSub = subKey && rt.subraces[subKey].includes(t);
-      featItems.push({ name: resName(`race:${raceIdF}:${t.name}`, name), src: isSub ? DV.subraceFullName(subrace, raceName).toLowerCase() : 'раса', cls: 'is-race', paras });
+      featItems.push({ name, src: isSub ? DV.subraceFullName(subrace, raceName).toLowerCase() : 'раса', cls: 'is-race', paras });
     }
   }
   // Класс, 1 ур. (CLASS_FEATURES + тексты rules_levels.js)
   const CLASS_SKIP = new Set(['Использование заклинаний', 'Магия договора', 'Дополнительные заклинания', 'Варианты боевых стилей']);
+  const classResources = [];
+  const subF = clsSubclassObj(st);
   if (clsName) {
     const tce = clsVariant(st) === 'tce';
     const lvl1 = (CLASS_FEATURES[clsName] || {})[1] || [];
@@ -1404,7 +1509,9 @@ function buildFinalStep(st, goMech, go) {
       if (isOptionalFeature(f) && !(tce && f.replaces)) continue;
       if (!isOptionalFeature(f) && replaced.has(nm)) continue;
       const bare = nm.replace(/\s*\(.*\)$/, '');
-      const r = _rulesLevels?.[`${clsName}:${bare.toUpperCase()}`];
+      const r = _rulesLevels?.[clsName + ':' + (LEVEL_TEXT_ALIAS[bare] || bare.toUpperCase())];
+      const resource = FEATURE_RESOURCES['class:' + st.mecClass + ':' + bare];
+      if (resource?.count) classResources.push({ name: bare, resource });
       if (nm === 'Боевой стиль' && cc.fighting_style) {
         featItems.push({ name: `Боевой стиль: ${cc.fighting_style}`, src: 'класс', cls: 'is-class', paras: rulesParas(RULES[`style:${cc.fighting_style}`]?.full) });
         for (const mv of [].concat(cc.maneuver || [])) {
@@ -1416,14 +1523,19 @@ function buildFinalStep(st, goMech, go) {
       const expPick = (nm === 'Компетентность' || nm === 'Искусный исследователь') && hasExpertiseStep(st)
         ? [...[].concat(cc.expertise || []), ...(nm === 'Искусный исследователь' ? [].concat(cc.deft_explorer_languages || []) : [])].filter(Boolean)
         : [];
-      featItems.push({ name: expPick.length ? `${nm}: ${expPick.join(', ')}` : resName(`class:${st.mecClass}:${bare}`, nm), src: 'класс', cls: 'is-class', paras: r ? rulesParas(r.full) : [] });
+      const specialization = bare === 'Происхождение чародея' || bare === 'Божественный домен';
+      const name = specialization && subF ? bare + ' · ' + subF.name
+        : expPick.length ? bare + ': ' + expPick.join(', ') : bare;
+      featItems.push({ name,
+        key: bare, src: 'класс', cls: 'is-class', paras: r ? rulesParas(r.full) : [] });
     }
   }
   // Подкласс, 1 ур. (B-23: subclass_lvl1_features.js — генератор из кэша dnd.su, все 31 подкласс)
-  const subF = clsSubclassObj(st);
   const sl1 = subF ? SUBCLASS_LVL1_FEATURES[subF.id] : null;
   for (const f of sl1?.features || []) {
-    featItems.push({ name: resName(`subclass:${subF.id}:${f.title}`, mecSubFeatureName(st, subF, sl1, f.title)), src: subF.name, cls: 'is-class', paras: f.paras });
+    const resource = FEATURE_RESOURCES['subclass:' + subF.id + ':' + f.title];
+    if (resource?.count) classResources.push({ name: f.title, resource });
+    featItems.push({ name: mecSubFeatureName(st, subF, sl1, f.title), src: subF.name, cls: 'is-class', paras: f.paras });
   }
   // Предыстория (background_features.js — dnd.su)
   if (bgFeat) featItems.push({ name: bgFeat.title + (bgFeat.custom ? ' (с разрешения Мастера)' : ''), src: bgFeat.src, cls: 'is-bg', paras: bgFeat.paras }); // B-25 / B-22
@@ -1440,43 +1552,98 @@ function buildFinalStep(st, goMech, go) {
       const dc = 8 + PB + fMod(ch.dcStat);
       paras.unshift({ h: `Сл приёмов ${dc} (8 + БМ ${PB} + ${FM.ABIL_NAME[ch.dcStat].slice(0, 3).toUpperCase()} ${signNum(fMod(ch.dcStat))})` });
     }
-    featItems.push({ name: resName(`feat:${ft.id}`, name), src: ft.name, cls: 'is-race', paras });
+    featItems.push({ name, src: ft.name, cls: 'is-race', paras });
     if (ft.id === 'martial-adept') for (const mv of (ch.maneuvers || []).filter(Boolean)) {
       featItems.push({ name: `Приём: ${mv}`, src: ft.name, cls: 'is-race', paras: rulesParas(RULES[`maneuver:${mv}`]?.full) });
     }
   }
-  const featsSec = featItems.length ? el('div', { class: 'final-section' },
-    el('div', { class: 'final-section-hd' }, el('span', { class: 'final-section-title' }, 'Умения и особенности')),
-    el('div', { class: 'final-feats' }, ...featItems.map(f => el('details', { class: 'final-feat' },
-      el('summary', {}, el('span', { class: 'final-feat-n' }, f.name), el('span', { class: `final-src ${f.cls}` }, f.src)),
-      el('div', { class: 'final-feat-body' }, ...(f.paras.length
-        ? f.paras.map(pp => typeof pp === 'string' ? el('p', {}, pp) : pp.note ? el('p', { class: 'feat-note' }, el('b', {}, 'Пояснение dnd.su: '), pp.note) : el('p', { class: 'final-feat-h' }, pp.h))
-        : [el('p', { class: 'final-feat-none' }, 'Текста в данных нет.')])),
-    ))),
+  const restText = {
+    short: 'Короткий или продолжительный отдых',
+    long: 'Продолжительный отдых',
+    day: 'Раз в день',
+    longOrSlot: 'Продолжительный отдых или ячейка заклинаний',
+  };
+  const resourceTiles = classResources.flatMap(({ name, resource }) => {
+    const count = resourceCount(resource, resEnv);
+    return count && count.value !== '—'
+      ? [tile(count.text, name, null, name, [restText[resource.rest], resource.quote].filter(Boolean).join('. '), { style: 'is-class' })] : [];
+  });
+  const combatSec = el('section', { class: 'final-section' },
+    el('h3', { class: 'final-section-title' }, 'Параметры и ресурсы'),
+    el('div', { class: 'final-tiles final-base-tiles' }, ...combatTiles, ...resourceTiles, ...sightTiles),
+    movementRow,
+  );
+
+  function featureNodes(feature) {
+    const nodes = feature.paras.map(paragraph => {
+      if (typeof paragraph === 'string') return descriptionText(paragraph);
+      if (paragraph.note) return el('p', { class: 'feat-note' }, 'Пояснение dnd.su: ' + paragraph.note);
+      return renderRuleBlocks([paragraph])[0];
+    }).filter(Boolean);
+    if (feature.cls === 'is-class' && feature.src) {
+      nodes.unshift(el('p', { class: 'feat-note' }, feature.src === 'класс'
+        ? 'Умение класса «' + clsName + '»'
+        : 'Умение подкласса «' + feature.src + '»'));
+    }
+    if (feature.key === 'Ярость' && st.mecClass === 'barbarian') {
+      const damage = resEnv.colVal(FEATURE_RESOURCES['class:barbarian:Ярость'].name.col);
+      if (damage) nodes.push(descriptionText('Бонус к урону ярости на 1-м уровне: ' + damage + '.'));
+    }
+    if (feature.key === 'Происхождение чародея') {
+      nodes.push(descriptionText('Очки чародейства открываются на 2-м уровне, Метамагия — на 3-м.'));
+    }
+    if (feature.key === 'Божественный домен') {
+      nodes.push(descriptionText('Божественный канал открывается на 2-м уровне.'));
+    }
+    return nodes.length ? nodes : [descriptionText('Полного текста этого умения пока нет в каталоге.')];
+  }
+  function featureDisclosure(feature) {
+    return el('details', { class: 'final-feature-detail' },
+      el('summary', {}, feature.name),
+      el('div', { class: 'final-feature-text' }, ...featureNodes(feature)));
+  }
+  const featureGroups = [
+    ['is-class', 'Класс и подкласс'], ['is-race', 'Раса и черта'], ['is-bg', 'Предыстория'],
+  ].flatMap(([style, label]) => {
+    const features = featItems.filter(feature => feature.cls === style);
+    return features.length ? [el('div', { class: 'final-feature-group ' + style },
+      el('h4', {}, label),
+      el('ul', {}, ...features.map(feature => el('li', {}, featureDisclosure(feature)))),
+    )] : [];
+  });
+  const featsSec = featureGroups.length ? el('section', { class: 'final-section final-features', 'aria-labelledby': 'final-features-heading' },
+    el('h3', { class: 'final-section-title', id: 'final-features-heading' }, 'Умения и особенности'),
+    el('div', { class: 'final-feature-groups' }, ...featureGroups),
   ) : null;
 
   // ── Заклинания (v0.39): карточками, как на шаге «Заклинания» ───────────────
   let spellsSec = null;
-  if (hasSpellStep(st)) {
-    const { res: sRes, picks: sPicks } = spellState(st);
+  if (showSpells) {
     const clsRit = ritualRuleText(className_(st));
     function fCard(id, { prepared = false, later = 0, section = null } = {}) {
       const sp = getSpellById(id);
       if (!sp) return null;
       const badges = [];
-      if (later > 1) badges.push(el('span', { class: 'spl-badge spl-badge--lvl' }, `с ${later} ур.`));
+      const unlock = later > 1 ? el('span', { class: 'spl-badge spl-badge--lvl' }, 'с ' + later + '-го уровня') : null;
       if (sp.ritual) {
         const rb = el('span', { class: 'spl-badge spl-badge--ritual' }, '🕯 Ритуал');
         if (clsRit && section?.type === 'class') tipOn(rb, 'Ритуальное колдовство', clsRit);
         badges.push(rb);
       }
-      if (sp.concentration) badges.push(el('span', { class: 'spl-badge' }, 'Конц.'));
+      const componentCodes = spellComponentLabels(sp);
+      const components = componentCodes.length ? el('span', { class: 'final-spell-components',
+        title: spellComponentLabels(sp, { names: true }).join(', '),
+      }, 'Компоненты: ' + componentCodes.join(', ')) : null;
       if (costlyMaterial(sp)) badges.push(el('span', { class: 'spl-badge spl-badge--mat', title: sp.components.material }, 'М: ' + sp.components.material));
-      return el('div', { class: 'spl-card' + (prepared ? ' is-selected' : '') + (sp.ritual ? ' is-ritual' : '') },
+      const name = el('button', { type: 'button', class: 'spl-name cls-rule-link final-spell-link', 'aria-haspopup': 'dialog' }, sp.name);
+      return el('div', { class: 'spl-card' + (prepared ? ' is-selected' : '') + (sp.ritual ? ' is-ritual' : ''),
+        onClick: () => openCreationSpell(st, sp, name) },
         el('div', { class: 'spl-top' },
           el('span', { class: 'spl-mark' }, prepared ? '✓' : ''),
-          el('div', { class: 'spl-head' }, el('span', { class: 'spl-name' }, sp.name), el('span', { class: 'spl-school' }, sp.school || ''))),
-        ...spellParamsEls(st, sp), // B-34
+          el('div', { class: 'spl-head' }, el('div', { class: 'final-spell-title' }, name, unlock),
+            el('span', { class: 'spl-school' }, sp.school || ''))),
+        ...spellParamsEls(st, sp, { emphasizeConcentration: true, compactReaction: true }), // B-34
+        components,
         badges.length ? el('div', { class: 'spl-badges' }, ...badges) : null,
       );
     }
@@ -1512,41 +1679,85 @@ function buildFinalStep(st, goMech, go) {
         el('span', { class: 'final-section-title' }, 'Заклинания'),
         editBtn('spells'),
       ),
+      magicTiles.length ? el('div', { class: 'final-tiles is-magic' }, ...magicTiles) : null,
       ...blocks,
     );
   }
 
-  // ── B-19, страховка: незаполненный шаг — предупреждение со ссылкой (персонаж не будет «Заполнен» на лендинге)
-  const inc = mecFirstIncomplete(st);
-  const incompleteNote = inc ? el('p', { class: 'mech-progress-hint final-incomplete', role: 'alert' },
-    `⚠️ Персонаж ещё не готов: не заполнен шаг «${inc.label}» — ${mecLeftText(inc.missing)}. `,
-    el('button', { class: 'mech-progress-hint-go', onClick: () => goMech(inc.id) }, `Перейти к шагу «${inc.label}» →`)) : null;
   // B-40: требования черт — предупреждение, не запрет
   const featWarnEls = mecFeatWarnings(st).map(w => el('p', { class: 'feat-req-warn', role: 'alert' }, '⚠️ ' + w));
 
-  // ── Save button ───────────────────────────────────────────────────────────
+  // Save directly from the final step. Validate again on click: identity fields
+  // can change here, and lazy data loads can replace the view mid-save.
+  const conceptNote = el('p', { class: 'final-concept-incomplete', role: 'status' },
+    'Заполните обязательные поля концепта. ',
+    el('button', { class: 'mech-progress-hint-go', onClick: () => go('concept') }, 'Перейти к концепту →'));
+  const mechanicsBtn = el('button', { class: 'cnew-save-btn final-save-mechanics', type: 'button',
+    'data-testid': 'final-save-mechanics', onClick: async () => {
+      if (_committing.has(st)) return;
+      _committing.add(st);
+      refreshSave();
+      try {
+        await saveCharToDB(st, 'draft');
+        saveDraft(st);
+        toast('Механика сохранена в черновике', 'success');
+        go('landing');
+      } catch (error) {
+        toast('Не удалось сохранить механику: ' + (error?.message || String(error)), 'error');
+      } finally {
+        _committing.delete(st);
+        refreshSave();
+        document.querySelector('.final-body')?.dispatchEvent(new Event('refresh-save'));
+      }
+    },
+  }, 'Сохранить механику');
   const saveBtn = el('button', {
-    class: 'cnew-save-btn final-save-btn',
-    onClick: () => { scheduleSave(st); go('landing'); },
-  }, '← Назад к призыву');
+    class: 'btn btn-ghost final-save-btn', type: 'button', 'data-testid': 'final-create',
+    onClick: async () => {
+      if (_committing.has(st) || !isConceptDone(st) || !isMechDone(st)) { refreshSave(); return; }
+      _committing.add(st);
+      refreshSave();
+      try {
+        await saveCharToDB(st, 'active');
+        toast('Персонаж создан!', 'success');
+        go('characters');
+      } catch (error) {
+        toast('Не удалось сохранить персонажа: ' + (error?.message || String(error)), 'error');
+      } finally {
+        _committing.delete(st);
+        refreshSave();
+        // The final step may have been rendered again while the async write ran.
+        document.querySelector('.final-body')?.dispatchEvent(new Event('refresh-save'));
+      }
+    },
+  }, 'Создать персонажа');
+  function refreshSave() {
+    const conceptDone = isConceptDone(st);
+    conceptNote.firstChild.textContent = 'Концепт · ' + missingConcept(st).join(', ') + '. ';
+    conceptNote.hidden = conceptDone;
+    saveBtn.disabled = _committing.has(st) || !conceptDone || !isMechDone(st);
+    mechanicsBtn.disabled = _committing.has(st);
+  }
+  identSec.addEventListener('input', refreshSave);
+  identSec.addEventListener('change', refreshSave);
+  refreshSave();
 
   // ── Layout ────────────────────────────────────────────────────────────────
-  return el('div', { class: 'mech-step-body final-body' },
+  const final = el('div', { class: 'mech-step-body final-body' },
     el('div', { class: 'final-scroll' },
       el('h2', { class: 'mech-step-title' }, 'Финал'),
-      incompleteNote,
       ...featWarnEls,
       identSec,
-      overviewRow,
-      combatSec,
-      profSec,
-      featsSec,
-      absSec,
-      spellsSec,
-      equipSec,
+      el('div', { class: 'final-review-grid' },
+        absSec,
+        el('div', { class: 'final-review-main' }, overviewRow, profSec, combatSec, featsSec, spellsSec),
+        equipSec,
+      ),
     ),
-    el('div', { class: 'mech-foot' }, saveBtn),
+    el('div', { class: 'mech-foot final-foot' }, conceptNote, saveBtn, mechanicsBtn),
   );
+  final.addEventListener('refresh-save', refreshSave);
+  return final;
 }
 
 // ─── П4: «Окно конфликтов при переходе вперёд» (ТЗ «Озёра», B-19, B-31; тексты и вид — Гейт 0, 2026-10-03) ───
@@ -1574,12 +1785,12 @@ function mecSrcName(st, g, gen = false) {
 }
 
 /** Варианты выбора предыстории ch для пула pool (с группами «навигатор или язык», pick2of3). */
-function mecBgChoiceOptions(ch, pool) {
+function mecBgChoiceOptions(st, ch, pool) {
   const poolOfType = t => (t === 'language' ? 'language' : t === 'skill' ? 'skill' : 'tool');
   if (BG_TOOL_TYPES.includes(ch.type)) return bgChoiceOptions(ch.type);
   const groups = ch.groups || ch.options;
-  if (groups) return groups.flatMap(gr => (gr.type === 'fixed' ? (pool === 'tool' ? [gr.value] : []) : poolOfType(gr.type) === pool ? bgChoiceOptions(gr.type) : []));
-  return bgChoiceOptions(ch.type);
+  if (groups) return groups.flatMap(gr => (gr.type === 'fixed' ? (pool === 'tool' ? [gr.value] : []) : poolOfType(gr.type) === pool ? mecBgOptions(st, gr) : []));
+  return mecBgOptions(st, ch);
 }
 
 /** Варианты слота, из которого сделан выбор g: { opts, optional }. */
@@ -1595,15 +1806,15 @@ function mecSlotOptions(st, g) {
     optional = clsEnemySpeaks((st.mecClassChoices || {}).favored_enemy) === 'maybe'; // «…если он вообще умеет говорить» (dnd.su)
   } else if (slot === 'race_skills') {
     const raceName = st.mecRace?.split('::')[1];
-    const t = mecActiveRaceTraits(raceName, st.mecSubrace).find(x => x.skillChoice);
+    const t = mecActiveRaceTraits(st).find(x => x.skillChoice);
     opts = t?.skillChoice?.list || ALL_SKILL_NAMES();
   } else if (slot.startsWith('background_')) {
     const ch = mecBgObj(st)?.choices?.[Number(slot.split(':')[1])];
-    if (ch) opts = mecBgChoiceOptions(ch, g.pool);
+    if (ch) opts = mecBgChoiceOptions(st, ch, g.pool);
   } else if (slot === 'feat_skilled' || slot === 'feat_languages') { // П10: «Одарённый» — любой навык или инструмент, «Языковед» — любой язык
     opts = ALL;
   } else if ((g.source.type === 'race' || g.source.type === 'subrace') && g.pool === 'tool') {
-    const t = mecActiveRaceTraits(st.mecRace?.split('::')[1], st.mecSubrace).find(x => x.title === slot);
+    const t = mecActiveRaceTraits(st).find(x => x.title === slot);
     if (t?.devices) opts = t.devices.map(d => d.name);
   }
   return { opts: [...new Set(opts)], optional };
@@ -1617,7 +1828,7 @@ function mecSlotSet(st, g, val) {
   if (!val) return;
   const cc = st.mecClassChoices || (st.mecClassChoices = {});
   const keyFor = (groups, fallbackType) => {
-    const gr = (groups || []).find(x => (x.type === 'fixed' ? x.value === val : bgChoiceOptions(x.type).includes(val)));
+    const gr = (groups || []).find(x => (x.type === 'fixed' ? x.value === val : mecBgOptions(st, x).includes(val)));
     return `${gr?.type || fallbackType}::${val}`;
   };
   if (slot === 'class_skills') (st.mecChosen || (st.mecChosen = [])).push(val);
@@ -1942,6 +2153,105 @@ const CLASS_DATA = CLASS_ORDER.map(name => {
 
 // ─── Class proficiency data ──────────────────────────────────────────────────
 
+const CLASS_PLAY_EXAMPLES = {
+  artificer: [
+    'Вы колдуете с помощью инструментов. Со 2-го уровня ',
+    { name: 'Инфузирование предмета', label: 'инфузии' },
+    ' позволяют превращать обычные вещи в магические. Например, сделать оружие с бонусом +1 к атаке и урону или усилить щит.',
+  ],
+  barbarian: [
+    'В бою можно бонусным действием войти в ', { name: 'Ярость', label: 'ярость' },
+    '. Она добавляет урон к атакам оружием ближнего боя от Силы и даёт сопротивление дробящему, колющему и рубящему урону.',
+  ],
+  bard: [
+    'С ', { name: 'Вдохновение барда', label: 'Вдохновением барда' },
+    ' можно дать союзнику кость к6. Он сможет прибавить её, например, к попытке попасть по врагу или к спасброску.',
+  ],
+  cleric: [
+    'После продолжительного отдыха вы можете поменять набор ', { name: 'Использование заклинаний', label: 'подготовленных заклинаний' },
+    ' из списка жреца. Со 2-го уровня ', { name: 'Божественный канал' },
+    ' позволяет, например, изгнать нежить. Выбранный домен даёт свой способ применения канала.',
+  ],
+  druid: [
+    'После продолжительного отдыха вы можете поменять набор подготовленных заклинаний. Со 2-го уровня ',
+    { name: 'Дикий облик' },
+    ' позволяет превращаться в знакомого зверя. Например, стать кошкой и пройти туда, где вас заметили бы в обычном облике.',
+  ],
+  fighter: [
+    'На 1-м уровне ', { name: 'Боевой стиль' },
+    ' помогает настроить манеру боя. Например, «Стрельба» даёт +2 к броскам атаки дальнобойным оружием. Со 2-го уровня ',
+    { name: 'Всплеск действий' }, ' позволяет совершить дополнительное действие в свой ход.',
+  ],
+  monk: [
+    'С ', { name: 'Боевые искусства', label: 'Боевыми искусствами' },
+    ' можно ударить посохом действием и добавить безоружный удар бонусным действием. Со 2-го уровня очки ',
+    { name: 'Ци' }, ' позволяют, например, сделать два безоружных удара бонусным действием с помощью «Шквала ударов».',
+  ],
+  paladin: [
+    'С ', { name: 'Наложение рук', label: 'Наложением рук' },
+    ' можно вернуть союзника в бой, восстановив ему хиты касанием. Со 2-го уровня ',
+    { name: 'Божественная кара' }, ' позволяет потратить ячейку, чтобы после попадания оружием ближнего боя добавить урон излучением.',
+  ],
+  ranger: [
+    'С ', { name: 'Избранный враг', label: 'Избранным врагом' },
+    ' проще выслеживать определённых существ и вспоминать сведения о них. Со 2-го уровня вы также получаете боевой стиль и заклинания.',
+  ],
+  rangerTce: [
+    'С ', { name: 'Предпочтительный противник', label: 'Предпочтительным противником' },
+    ' можно отметить существо после попадания и добавить урон. Пока вы удерживаете концентрацию, урон повторяется при первом попадании по цели в каждый ваш ход.',
+  ],
+  rogue: [
+    'Со ', { name: 'Скрытая атака', label: 'Скрытой атакой' },
+    ' можно добавить урон при подходящем попадании. Например, выстрелить из лука по врагу, рядом с которым стоит ваш союзник.',
+  ],
+  sorcerer: [
+    'Со 2-го уровня ', { name: 'Источник магии' },
+    ' даёт очки чародейства. С 3-го уровня ', { name: 'Метамагия' },
+    ' позволяет тратить их, чтобы менять заклинания. Например, «Ускоренное заклинание» за 2 очка позволяет сотворить заклинание со временем накладывания 1 действие бонусным действием.',
+  ],
+  warlock: [
+    'Ячейки ', { name: 'Магия договора', label: 'Магии договора' },
+    ' восстанавливаются после короткого или продолжительного отдыха. Со 2-го уровня ',
+    { name: 'Таинственные воззвания' },
+    ' позволяют, например, прибавлять модификатор Харизмы к урону «Мистического заряда».',
+  ],
+  wizard: [
+    'В ', { name: 'Использование заклинаний', label: 'книгу заклинаний' },
+    ' можно переписывать найденные заклинания волшебника доступного круга. За каждый круг нужно 2 часа и 50 зм. Ритуал из книги можно сотворить без подготовки. ',
+    { name: 'Магическое восстановление' }, ' позволяет раз в день вернуть часть ячеек после короткого отдыха.',
+  ],
+};
+const SKILL_USE = {
+  'Атлетика': 'взобраться по отвесной стене, далеко прыгнуть или плыть против течения',
+  'Акробатика': 'удержать равновесие на скользкой поверхности или выполнить акробатический трюк',
+  'Ловкость рук': 'незаметно спрятать предмет или вытащить кошелёк из чужого кармана',
+  'Скрытность': 'пройти мимо стражи незамеченным или спрятаться от противника',
+  'Магия': 'вспомнить свойства заклинания или распознать магический символ',
+  'История': 'вспомнить событие прошлого или значение древнего обычая',
+  'Расследование': 'сделать вывод по уликам или понять, где спрятан предмет',
+  'Анализ': 'сделать вывод по уликам или понять, где спрятан предмет',
+  'Природа': 'опознать растение или вспомнить повадки зверя',
+  'Религия': 'узнать религиозный обряд или вспомнить догматы культа',
+  'Уход за животными': 'успокоить скакуна или понять намерения животного',
+  'Обращение с животными': 'успокоить скакуна или понять намерения животного',
+  'Проницательность': 'понять намерения собеседника или распознать ложь по его поведению',
+  'Медицина': 'стабилизировать умирающего или распознать болезнь',
+  'Внимательность': 'услышать шаги за дверью или заметить засаду',
+  'Восприятие': 'услышать шаги за дверью или заметить засаду',
+  'Выживание': 'прочитать следы или найти дорогу в дикой местности',
+  'Обман': 'убедительно солгать или выдать себя за другого',
+  'Запугивание': 'заставить собеседника выдать сведения с помощью угроз',
+  'Выступление': 'увлечь публику музыкой, рассказом или актёрской игрой',
+  'Убеждение': 'договориться о помощи или расположить к себе собеседника',
+};
+const TOOL_PROF_HELP = 'Владение позволяет прибавить бонус мастерства к проверке характеристики, если Мастер считает этот инструмент подходящим. Сам набор берут из снаряжения.';
+const ARTIFICER_PREVIEW_TOOLS = {
+  'Алхимик': 'Инструменты алхимика',
+  'Артиллерист': 'Инструменты резчика по дереву',
+  'Боевой кузнец': 'Инструменты кузнеца',
+  'Бронник': 'Инструменты кузнеца',
+};
+
 const CLASS_PROF_DATA = {
   barbarian: { hitDie:'к12', armor:'лёгкие, средние, щиты',        weapons:'простое, воинское',                                          tools:'нет',                                          saves:['Сила','Телосложение'] },
   bard:      { hitDie:'к8',  armor:'лёгкие',                        weapons:'простое, короткие мечи, длинные мечи, рапиры, ручные арбалеты', tools:'три музыкальных инструмента на выбор',        saves:['Ловкость','Харизма'] },
@@ -2016,6 +2326,51 @@ function clsSubclassSkillPicks(st) {
 }
 
 /** Особенности 1 ур. (read-only) по версии класса — из CLASS_FEATURES; TCE-замены встают на место базовых. */
+const levelOneHelp = {
+  "Магический мастеровой": "Выберите небольшой предмет и придайте ему магический эффект, например свечение.",
+  "Использование заклинаний": "Во время игры вы выбираете и творите доступные вам заклинания.",
+  "Вдохновение барда (к6)": "Вы можете дать союзнику кость вдохновения для будущего броска.",
+  "Защита без доспехов": "Без доспеха вы можете рассчитывать класс доспеха по правилу своего класса.",
+  "Ярость": "В бою вы можете войти в ярость бонусным действием.",
+  "Боевой стиль": "Выберите стиль боя ниже. Его преимущества действуют при указанных в стиле условиях.",
+  "Второе дыхание": "Бонусным действием вы можете восстановить часть своих хитов.",
+  "Магическое восстановление": "После короткого отдыха вы можете восстановить часть потраченных ячеек заклинаний.",
+  "Друидический язык": "Вы знаете тайный язык друидов и можете оставлять на нём скрытые послания.",
+  "Божественный домен": "Выберите домен: он определяет дополнительные заклинания и умения жреца.",
+  "Потусторонний покровитель": "Выберите покровителя, от которого колдун получает особые умения.",
+  "Магия договора": "Вы можете творить известные заклинания колдуна, расходуя ячейки договора.",
+  "Боевые искусства": "Подходящее монашеское оружие и безоружные удары получают особые варианты атаки.",
+  "Божественное чувство": "Действием вы можете почувствовать поблизости присутствие некоторых сверхъестественных существ.",
+  "Наложение рук": "Прикоснитесь к существу и потратьте запас исцеления, чтобы восстановить ему хиты.",
+  "Компетентность": "Для выбранных владений удваивается бонус мастерства.",
+  "Скрытая атака": "Раз в ход подходящая атака может нанести дополнительный урон при выполнении условий.",
+  "Воровской жаргон": "Вы можете передавать скрытый смысл в обычной речи и узнавать условные знаки.",
+  "Избранный враг": "Выберите тип врагов: вы лучше выслеживаете их и вспоминаете сведения о них.",
+  "Исследователь природы": "Выберите знакомую местность, в которой действуют ваши преимущества во время путешествия.",
+  "Предпочтительный противник": "При попадании вы можете отметить цель и наносить ей дополнительный урон.",
+  "Искусный исследователь": "Вы получаете компетентность в выбранном навыке и изучаете два языка.",
+  "Происхождение чародея": "Выберите источник врождённой магии чародея: от него зависят дополнительные умения."
+};
+const toolExamples = {
+  "Инструменты алхимика": "исследовать состав порошка",
+  "Инструменты гончара": "определить назначение глиняного сосуда",
+  "Инструменты каллиграфа": "выполнить надпись выбранным почерком",
+  "Инструменты каменщика": "оценить прочность кладки",
+  "Инструменты картографа": "составить карту пройденного маршрута",
+  "Инструменты кожевника": "починить кожаный ремень",
+  "Инструменты кузнеца": "выправить погнутую металлическую деталь",
+  "Инструменты пивовара": "оценить качество сусла",
+  "Инструменты плотника": "починить деревянную дверь",
+  "Инструменты повара": "приготовить ужин из походных припасов",
+  "Инструменты резчика по дереву": "вырезать деревянную рукоять",
+  "Инструменты ремонтника": "починить небольшой механизм",
+  "Инструменты сапожника": "подшить подошву",
+  "Инструменты стеклодува": "изготовить стеклянный сосуд",
+  "Инструменты ткача": "восстановить повреждённую ткань",
+  "Инструменты художника": "нарисовать узнаваемый портрет",
+  "Инструменты ювелира": "оценить огранку камня"
+};
+
 function clsLvl1FeatureNames(clsName, variant) {
   const arr = (CLASS_FEATURES[clsName] || {})[1] || [];
   const HIDDEN = new Set(['Дополнительные заклинания', 'Варианты боевых стилей']); // это не умения, а расширение списков — см. подпись переключателя
@@ -2039,7 +2394,7 @@ function classChecklist(st) {
   items.push({ key: 'skills', label: `Навыки (${sk.have}/${sk.need})`, done: sk.have >= sk.need });
 
   const tp = clsToolProgress(st);
-  if (tp) items.push({ key: 'tools', label: tp.need > 1 ? `Инструменты (${tp.have}/${tp.need})` : 'Инструмент', done: tp.have >= tp.need });
+  if (tp) items.push({ key: 'tools', label: `Инструменты (${tp.have}/${tp.need})`, done: tp.have >= tp.need });
 
   if (st.mecClass === 'fighter') {
     const ok = clsStylesFor(v).some(s => s.name === cc.fighting_style);
@@ -2187,21 +2542,13 @@ function progRows(cls, variant) {
   });
 }
 
-/** Блоки текста правила (ТЗ v0.27): { h } подзаголовок, { p } абзац, { t, head } таблица. */
-function renderRuleBlocks(blocks) {
-  return (blocks || []).map(b => {
-    if (b.h) return el('div', { class: 'cls-rules-h' }, b.h);
-    if (b.t) return el('table', { class: 'cls-rules-t' },
-      b.head?.length ? el('thead', {}, el('tr', {}, ...b.head.map(h => el('th', {}, h)))) : null,
-      el('tbody', {}, ...b.t.map(r => el('tr', {}, ...r.map(c => el('td', {}, c))))));
-    return el('p', { class: 'cls-rules-p' }, b.p || '');
-  });
-}
-
 // Книги, которых нет в sources.js (там только книги шага 4.4.1). Названия — как в строке «Источник: «…»» на dnd.su
 // (сверено по скачанным страницам 2026-09-27; dnd.su пишет названия этих книг по-английски).
 const SUB_SOURCE_EXTRA = {
   DMG:    { name: 'Dungeon Master’s Guide', year: 2014 },
+  EGW:    { name: 'Explorer’s Guide to Wildemount', year: 2020 },
+  FTD:    { name: 'Fizban’s Treasury of Dragons', year: 2021 },
+  BGG:    { name: 'Bigby Presents: Glory of the Giants', year: 2023 },
   VRGR:   { name: 'Van Richten’s Guide to Ravenloft', year: 2021 },
   DSotDQ: { name: 'Dragonlance: Shadow of the Dragon Queen', year: 2022 },
 };
@@ -2321,16 +2668,17 @@ function buildClassStep(st, goMech) {
   function save() { scheduleSave(st); }
 
   // ── ⑥ Панель «Правило» (ТЗ v0.26): правая колонка на ≥1200 px, шторка снизу на узких экранах ──
-  const WIDE    = window.matchMedia('(min-width: 1200px)');
-  const rulesEl = el('aside', { class: 'cls-rules', 'aria-live': 'polite' });
-  let pinnedRule = null;   // правило последнего выбранного варианта — показывается, когда курсор ушёл
   let progAll    = false;  // таблица уровней развёрнута до 20 ур.
-  let selLvl     = null;   // выбранная строка таблицы уровней
+  let selLvl     = 1;   // выбранная строка таблицы уровней
 
   async function resolveRule(spec) {
     if (spec?.level) {
       if (!_rulesLevels) _rulesLevels = (await import('../data/rules_levels.js')).RULES_LEVELS;
       return { levels: _rulesLevels };
+    }
+    if (spec?.classFeature) {
+      if (!_rulesLevels) _rulesLevels = (await import('../data/rules_levels.js')).RULES_LEVELS;
+      return _rulesLevels[spec.classFeature] || null;
     }
     if (!spec?.key) return null;
     if (spec.key.startsWith('subprev:')) {
@@ -2339,6 +2687,29 @@ function buildClassStep(st, goMech) {
     }
     return RULES[spec.key] || null;
   }
+  function spellLink(spell) {
+    return el('button', { type: 'button', class: 'cls-rule-link',
+      'aria-haspopup': 'dialog', onClick: event => openCreationSpell(st, spell, event.currentTarget),
+    }, spell.name);
+  }
+
+  function specialistSpells(name) {
+    const spells = SPELLS.filter(sp => sp.subclasses.some(sub => sub.class === 'Изобретатель' && sub.name === name));
+    return [3,5,9,13,17].flatMap((level,index) => {
+      const group = spells.filter(sp => sp.level === index + 1);
+      return group.length ? [el('p', {class:'cls-specialist-spells'}, el('strong', {}, level + ' уровень'), ...group.map(spellLink))] : [];
+    });
+  }
+  function fullRuleNodes(spec, full) {
+    const classRule = renderClassRule(spec.classFeature, full);
+    if (classRule) return classRule;
+    if (!spec.key?.startsWith('subprev:Изобретатель:')) return renderRuleBlocks(full);
+    const start = full.findIndex(block => block.t && block.head?.includes('Уровень изобретателя') && block.head?.includes('Заклинание'));
+    if (start < 0) return renderRuleBlocks(full);
+    // The imported table continues in individual paragraphs until the next feature heading.
+    const next = full.findIndex((block,index) => index > start && block.h);
+    return [...renderRuleBlocks(full.slice(0,start)), ...specialistSpells(spec.title), ...renderRuleBlocks(next < 0 ? [] : full.slice(next))];
+  }
   function ruleBody(spec, rule) {
     const full = rule?.full;
     return [
@@ -2346,16 +2717,18 @@ function buildClassStep(st, goMech) {
       spec.short ? el('div', { class: 'cls-rules-lbl' }, 'Коротко') : null,
       spec.short ? el('p', { class: 'cls-rules-short' }, spec.short) : null,
       spec.lines?.length ? el('ul', { class: 'cls-rules-lines' }, ...spec.lines.map(l => el('li', {}, l))) : null,
-      full ? el('div', { class: 'cls-rules-lbl' }, 'Полностью') : null,
-      full ? el('div', { class: 'cls-rules-full' }, ...renderRuleBlocks(full)) : null,
-      !full ? el('p', { class: 'cls-rules-note' }, 'Полного текста правила в базе пока нет — см. dnd.su.') : null,
-      rule?.source ? el('div', { class: 'cls-rules-src' }, 'Источник: ' + String(rule.source).replace(/'/g, '’')) : null,
+      full ? el('div', { class: 'cls-rules-lbl' }, 'Правило') : null,
+      full ? el('div', { class: 'cls-rules-full' }, ...fullRuleNodes(spec,full)) : null,
+      !full ? el('p', { class: 'cls-rules-note' }, 'В базе есть только краткое описание.') : null,
+      rule?.source ? el('div', { class: 'cls-rules-src' },
+        rule.url ? el('a', { href: rule.url, target: '_blank', rel: 'noopener' }, 'Источник: ' + rule.source)
+          : 'Источник: ' + String(rule.source).replace(/'/g, '’')) : null,
     ];
   }
   /** Панель уровня: все умения уровня (ТЗ v0.27 ④E). */
   function levelBody(spec, levels) {
     const { level: r, cls } = spec;
-    const cols = PROG_COLS[cls.id] || [];
+    const cols = (PROG_COLS[cls.id] || []).map(c => c === 'Инфузии предметов' ? 'Инфузии одновременно' : c === 'Ячейки заклинаний' ? (cls.id === 'warlock' ? 'Ячейки Магии договора' : 'Обычные ячейки заклинаний') : c);
     const meta = ['Бонус мастерства ' + r.pb, ...cols.map((c, i) => `${c}: ${r.vals[i]}`)].join(' · ');
     const sub = clsSubclassObj(st);
     const out = [
@@ -2370,19 +2743,24 @@ function buildClassStep(st, goMech) {
         out.push(el('p', { class: 'cls-rules-note' }, f.replacedBy ? `В версии TCE заменено на «${f.replacedBy}».` : 'В версии TCE этого улучшения нет.'));
         return;
       }
+      const classFeature = `${cls.name}:${LEVEL_TEXT_ALIAS[f.name] || featNorm(f.name)}`;
+      let source = null;
       let blocks = null;
       if (f.kind === 'tce' && f.ruleKey && RULES[f.ruleKey]) blocks = RULES[f.ruleKey].full;
       else if (/^Умение /.test(f.name) || /(архетип|традиц|домен|покровител|происхожден|клятв|путь|коллеги|круг|специальност)/i.test(f.name) && !levels[`${cls.name}:${featNorm(f.name)}`]) {
         out.push(el('p', { class: 'cls-rules-note' }, sub && r.lvl === 1 && RULES['sub:' + sub.id]
           ? `Выбран: ${sub.name}.` : 'Зависит от выбранного подкласса — смотрите его описание.'));
-        if (sub && r.lvl === 1 && RULES['sub:' + sub.id]) out.push(...renderRuleBlocks(RULES['sub:' + sub.id].full));
+        out.push(el('p', {}, 'Сравните варианты в разделе специализаций под особенностями класса.'));
         return;
       } else {
-        const hit = levels[`${cls.name}:${LEVEL_TEXT_ALIAS[f.name] || featNorm(f.name)}`];
+        const hit = levels[classFeature];
         blocks = hit?.full || null;
+        source = hit?.source;
       }
+      if (f.kind === 'tce' && f.ruleKey) source = RULES[f.ruleKey]?.source;
+      if (source) out.push(el('p', {class:'cls-rules-src'}, 'Источник: ' + source));
       if (f.short) out.push(el('p', { class: 'cls-rules-short' }, f.short));
-      if (blocks) out.push(el('div', { class: 'cls-rules-full' }, ...renderRuleBlocks(blocks)));
+      if (blocks) out.push(el('div', { class: 'cls-rules-full' }, ...fullRuleNodes({ classFeature }, blocks)));
       else if (!f.short) out.push(el('p', { class: 'cls-rules-note' }, 'Полного текста в базе пока нет — см. dnd.su.'));
     });
     return out;
@@ -2391,49 +2769,67 @@ function buildClassStep(st, goMech) {
     return (spec?.level ? levelBody(spec, rule.levels) : ruleBody(spec, rule)).filter(Boolean);
   }
 
-  let _ruleSeq = 0;
-  async function showRule(spec) {
-    const seq = ++_ruleSeq;
-    const rule = await resolveRule(spec);
-    if (seq !== _ruleSeq) return; // пришёл более свежий запрос
-    rulesEl.innerHTML = '';
-    if (!spec) {
-      rulesEl.append(
-        el('div', { class: 'cls-rules-title is-empty' }, 'Правило'),
-        el('p', { class: 'cls-rules-note' }, 'Наведите на вариант, чтобы увидеть, как он работает по правилам.'));
-      return;
-    }
-    rulesEl.append(...specBody(spec, rule)); // specBody отфильтровывает null — DOM append превратил бы его в текст «null»
+  function toolLink(name, { label, note } = {}) {
+    const item = EQ.itemByName(name);
+    const title = item?.name || cap1(name);
+    return el('button', { type: 'button', class: 'cls-rule-link',
+      onClick: () => openRuleSheet({ title, tool: item, toolName: name, note }),
+    }, label || title);
   }
-  async function openRuleSheet(spec) {
-    const rule = await resolveRule(spec);
-    const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
-    const onKey = e => { if (e.key === 'Escape') close(); };
-    const sheet = el('div', { class: 'cls-sheet', role: 'dialog', 'aria-modal': 'true' },
-      el('div', { class: 'cls-sheet-grip' }),
-      el('button', { class: 'cls-sheet-x', 'aria-label': 'Закрыть', onClick: close }, '✕'),
-      el('div', { class: 'cls-sheet-body' }, ...specBody(spec, rule)),
-    );
-    const bg = el('div', { class: 'cls-sheet-bg' }, sheet);
-    bg.addEventListener('click', e => { if (e.target === bg) close(); });
-    let y0 = null;
-    sheet.addEventListener('touchstart', e => { y0 = e.touches[0].clientY; }, { passive: true });
-    sheet.addEventListener('touchend', e => {
-      if (y0 != null && e.changedTouches[0].clientY - y0 > 70 && sheet.querySelector('.cls-sheet-body').scrollTop <= 0) close();
-      y0 = null;
-    });
-    document.addEventListener('keydown', onKey);
-    document.body.append(bg);
+
+  function toolRuleBody(spec) {
+    const item = spec.tool;
+    const example = toolExamples[spec.title];
+    const notes = {
+      'Инструменты ремонтника': 'Подходят для ремонта небольших предметов и механизмов. Изобретатель использует этот набор для «Магического мастерового».',
+      'Инструменты кожевника': 'Подходят для изготовления и ремонта кожаных вещей, например ремней и чехлов.',
+    };
+    return [
+      ...(item ? itemRuleNodes(item) : [el('div', { class: 'cls-rules-title' }, spec.title)]),
+      el('p', { class: 'cls-rules-p' }, TOOL_PROF_HELP),
+      spec.note ? el('p', { class: 'cls-rules-p' }, spec.note) : null,
+      ...(item?.id === 'alchemists-supplies' ? alchemistToolRules() : []),
+      notes[spec.title] ? el('p', { class: 'cls-rules-p' }, notes[spec.title])
+        : example && item?.id !== 'alchemists-supplies'
+          ? el('p', { class: 'cls-rules-p' }, 'Например, можно ' + example + '.') : null,
+    ].filter(Boolean);
+  }
+
+  function alchemistToolRules() {
+    return renderRuleBlocks([
+      { h: 'Состав набора' },
+      { p: 'Два стеклянных стакана, подставка для нагревания, стеклянная палочка, ступка с пестиком и мешочек с реагентами.' },
+      { h: 'Проверки' },
+      { p: 'Знание алхимии даёт дополнительные сведения при проверках Магии, связанных с зельями, и при Расследовании, когда на месте остались следы веществ.' },
+      { h: 'Алхимическое ремесло' },
+      { p: 'За продолжительный отдых можно изготовить одну порцию кислоты, алхимического огня, противоядия, масла, духов или мыла. Расход сырья равен половине цены изделия. Каждые 50 зм закупленного сырья весят 1 фунт.' },
+      { p: 'Алхимик также использует этот набор для классового умения «Экспериментальный эликсир».' },
+      { head: ['Пример действия', 'Сл'], t: [
+        ['Создать облачко густого дыма', '10'],
+        ['Опознать яд', '10'],
+        ['Опознать вещество', '15'],
+        ['Развести огонь', '15'],
+        ['Нейтрализовать кислоту', '20'],
+      ] },
+      { p: 'Источник примеров и ремесла: «Руководство Занатара обо всём», раздел «Владение инструментами».' },
+    ]);
+  }
+
+  async function openRuleSheet(spec, opener) {
+    const { dialog, body } = openCreationRuleDialog(spec.title || 'Правило', opener);
+    if (spec.toolName) {
+      body.append(...toolRuleBody(spec));
+    } else {
+      const rule = await resolveRule(spec);
+      if (dialog.open) body.append(...specBody(spec, rule));
+    }
   }
   /** Вешает на узел показ правила (наведение/фокус на широком экране) и возвращает кнопку «ⓘ». */
   function ruleHook(node, spec) {
-    node.addEventListener('mouseenter', () => { if (WIDE.matches) showRule(spec); });
-    node.addEventListener('mouseleave', () => { if (WIDE.matches) showRule(pinnedRule); });
-    node.addEventListener('focusin',   () => { if (WIDE.matches) showRule(spec); });
     const info = el('span', { class: 'cls-info-btn', role: 'button', tabindex: '0', title: 'Как это работает', 'aria-label': 'Как это работает' }, 'i');
     const act = e => {
       e.stopPropagation(); e.preventDefault();
-      if (WIDE.matches) { pinnedRule = spec; showRule(spec); } else openRuleSheet(spec);
+      openRuleSheet(spec);
     };
     info.addEventListener('click', act);
     info.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') act(e); });
@@ -2492,7 +2888,6 @@ function buildClassStep(st, goMech) {
           else if (n === 1) { set.clear(); set.add(o); }
           else if (!atLimit) set.add(o);
           else return;
-          if (ruleFor && set.has(o)) pinnedRule = ruleFor(o);
           onChange([...set]);
         },
       });
@@ -2527,31 +2922,40 @@ function buildClassStep(st, goMech) {
           typeof value === 'string' ? el('span', { class: 'cls-prof-value' }, value) : value,
         ),
       );
-    let toolRow = null;
     const spec = CLASS_TOOL_CHOICE[cls.id];
+    const toolLinks = el('ul', { class: 'cls-tool-links' });
+    const updateTools = () => {
+      const names = mecClassToolProfs(st);
+      toolLinks.replaceChildren(...names.map(name => el('li', {}, toolLink(name))));
+      toolLinks.hidden = !names.length;
+    };
+    let toolPicker = null;
     if (spec) {
-      const groups = spec.groups || [{ label: spec.label, type: spec.type }];
-      const max    = spec.count || 1;
-      if (!st.mecClassToolChoice) st.mecClassToolChoice = {};
-      const msEl = buildBgMultiSel({
-        label: max > 1 ? 'Выберите ' + max : 'Выберите', // дизайн 2026-09-27: подпись уже над контролом
-        max,
-        groups,
-        initialSelected: st.mecClassToolChoice[cls.id] || [],
-        blocked: mecLocks(st, 'tool', ['class:class_tools']), // «Озёра», правило 1
-        onChange: (_n, keys) => {
+      toolPicker = buildBgMultiSel({
+        label: spec.label,
+        max: spec.count || 1,
+        groups: spec.groups || [{ label: spec.label, type: spec.type }],
+        initialSelected: st.mecClassToolChoice?.[cls.id] || [],
+        blocked: mecLocks(st, 'tool', ['class:class_tools']),
+        onChange: (_count, keys) => {
+          st.mecClassToolChoice ||= {};
           st.mecClassToolChoice[cls.id] = keys;
+          updateTools();
           save();
           refreshStatus();
         },
       });
-      toolRow = el('div', { class: 'cls-prof-row', 'data-ck': 'tools' },
-        el('div', { class: 'cls-prof-cell cls-prof-cell--full' },
-          el('span', { class: 'cls-prof-label' }, spec.label),
-          el('div', { class: 'cls-tool-choices' }, msEl),
-        ),
-      );
     }
+    updateTools();
+    const toolRow = spec || !toolLinks.hidden
+      ? el('div', { class: 'cls-prof-row cls-tool-row', 'data-ck': 'tools' },
+          el('div', { class: 'cls-prof-cell cls-prof-cell--full' },
+            el('div', { class: 'cls-tool-heading' },
+              el('span', { class: 'cls-prof-label' }, 'Инструменты'),
+              classTooltip(el('button', { type: 'button', class: 'cls-info-btn', 'aria-label': 'Что даёт владение инструментами' }, '?'),
+                'tool-proficiency-tip', TOOL_PROF_HELP)),
+            toolPicker, toolLinks))
+      : null;
     const fixedLangs = CLASS_FIXED_LANGUAGES[cls.id];
     return el('div', { class: 'cls-prof-block' },
       el('div', { class: 'cls-prof-row' },
@@ -2564,9 +2968,7 @@ function buildClassStep(st, goMech) {
           el('span', { class: 'cls-prof-value' }, prof.saves.join(', ')),
         ),
       ),
-      row('Доспехи', prof.armor),
-      row('Оружие', prof.weapons),
-      prof.tools !== 'нет' ? row('Инструменты', prof.tools) : null,
+      el('div', {class:'cls-prof-row'}, row('Доспехи', prof.armor), row('Оружие', prof.weapons)),
       toolRow,
       fixedLangs ? row('Языки', fixedLangs.join(', ') + ' — известен сразу, выбирать не нужно') : null,
     );
@@ -2601,10 +3003,14 @@ function buildClassStep(st, goMech) {
           rerender();
         },
       }, (isPicked ? '✓ ' : isFromSub ? '🔒 ' : '') + name + (isFromSub ? ` — уже есть: ${lockWhy}` : ''));
-      c.disabled = isDisabled;
+      c.setAttribute('aria-pressed', String(isPicked));
+      c.setAttribute('aria-disabled', String(isDisabled));
       const colorVar = skillColorVar(name);
       if (colorVar) c.style.setProperty('--chip-c', colorVar);
-      return c;
+      return SKILL_USE[name]
+        ? classTooltip(c, 'class-skill-tip-' + ALL_SKILLS.indexOf(name),
+            name + ' помогает пройти проверку, когда вы хотите ' + SKILL_USE[name] + '.')
+        : c;
     });
     return el('div', { class: 'cls-skill-block', 'data-ck': 'skills' },
       el('div', { class: 'cls-skill-block-header' },
@@ -2675,55 +3081,79 @@ function buildClassStep(st, goMech) {
   // ── ④E Развитие по уровням (ТЗ v0.27) ──
   function pickLevel(cls, r) {
     selLvl = r.lvl;
-    const spec = { level: r, cls, title: `${r.lvl} уровень` };
-    pinnedRule = spec;
-    detailEl.querySelectorAll('[data-lvl]').forEach(n => n.classList.toggle('is-sel', +n.dataset.lvl === r.lvl));
-    if (WIDE.matches) showRule(spec); else openRuleSheet(spec);
+    const section = detailEl.querySelector('[data-sec="prog"]');
+    section.replaceWith(buildProgressionSection(cls));
+    const buttons = detailEl.querySelectorAll('[data-lvl="' + r.lvl + '"] .cls-level-button');
+    Array.from(buttons).find(b => b.getClientRects().length)?.focus({ preventScroll: true });
   }
   function buildProgressionSection(cls) {
     const v    = clsVariant(st);
     const rows = progRows(cls, v);
     const tceLv = cls.id === 'artificer' ? [] : progRows(cls, 'tce').filter(r => r.feats.some(f => f.kind !== 'phb')).map(r => r.lvl);
-    const cols = PROG_COLS[cls.id] || [];
+    const cols = (PROG_COLS[cls.id] || []).map(c => c === 'Инфузии предметов' ? 'Инфузии одновременно' : c === 'Ячейки заклинаний' ? (cls.id === 'warlock' ? 'Ячейки Магии договора' : 'Обычные ячейки заклинаний') : c);
     const shown = progAll ? rows : rows.slice(0, 5);
-    const featEls = r => r.feats.length
-      ? r.feats.flatMap((f, i) => [i ? el('span', { class: 'cls-prog-sep' }, ', ') : null,
-          el('span', { class: 'cls-prog-f is-' + f.kind, title: f.kind === 'gone' ? (f.replacedBy ? `Заменено на «${f.replacedBy}»` : 'Нет в версии TCE') : '' }, f.name)])
-      : [el('span', { class: 'cls-prog-f is-none' }, '—')];
+    const featEls = r => {
+      if (!r.feats.length) return [el('span', { class: 'cls-prog-f is-none' }, '—')];
+      // A paired replacement is displayed once, beside its original.
+      const displayed = r.feats.filter(f => !f.replaces || !r.feats.some(old => old.replacedBy === f.name && old.name === f.replaces));
+      return displayed.flatMap((f,i) => [
+        i ? el('span', {class:'cls-prog-sep'}, ', ') : null,
+        el('span', {}, el('button', {type:'button', class:'cls-prog-f is-'+f.kind, onClick: () => openRuleSheet({cls, level:{...r, feats:[f]}, title:f.name})}, f.name),
+          f.kind !== 'gone' ? null : f.replacedBy
+            ? el('span', {class:'cls-prog-f is-tce'}, ' → «'+f.replacedBy+'» в TCE')
+            : ' (нет в версии TCE)'),
+      ]);
+    };
     const rowCls = r => (selLvl === r.lvl ? ' is-sel' : '') + (v === 'tce' && tceLv.includes(r.lvl) ? ' has-tce' : '');
+    const levelButton = r => el('button', {class:'cls-level-button', 'aria-label': 'Просмотр уровня ' + r.lvl, 'aria-pressed': String(selLvl === r.lvl), onClick: () => pickLevel(cls, r)}, String(r.lvl));
     const table = el('table', { class: 'cls-prog' },
       el('thead', {}, el('tr', {},
         el('th', {}, 'Ур.'), el('th', { title: 'Бонус мастерства' }, 'БМ'), el('th', {}, 'Умения'),
         ...cols.map(c => el('th', { class: 'cls-prog-num' }, c)))),
       el('tbody', {}, ...shown.map(r => {
-        const tr = el('tr', { class: 'cls-prog-row' + rowCls(r), tabindex: '0', 'data-lvl': String(r.lvl), onClick: () => pickLevel(cls, r) },
-          el('td', { class: 'cls-prog-lv' }, String(r.lvl)),
+        const tr = el('tr', { class: 'cls-prog-row' + rowCls(r), 'data-lvl': String(r.lvl) },
+          el('td', { class: 'cls-prog-lv' }, levelButton(r)),
           el('td', { class: 'cls-prog-pb' }, r.pb),
           el('td', { class: 'cls-prog-feats' }, ...featEls(r)),
           ...r.vals.map(x => el('td', { class: 'cls-prog-num' }, x)));
-        tr.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickLevel(cls, r); } });
         return tr;
       })),
     );
     // Мобиле — список строк вместо таблицы
     const list = el('div', { class: 'cls-prog-list' }, ...shown.map(r =>
-      el('button', { class: 'cls-prog-item' + rowCls(r), 'data-lvl': String(r.lvl), onClick: () => pickLevel(cls, r) },
+      el('div', { class: 'cls-prog-item' + rowCls(r), 'data-lvl': String(r.lvl) },
         el('span', { class: 'cls-prog-item-hd' },
-          el('span', { class: 'cls-prog-item-lv' }, r.lvl + ' ур.'),
-          el('span', { class: 'cls-prog-item-meta' }, [r.pb, ...cols.map((c, i) => `${c} ${r.vals[i]}`)].join(' · '))),
+          el('span', { class: 'cls-prog-item-lv' }, levelButton(r)),
+          el('span', { class: 'cls-prog-item-meta' }, ...[['Бонус мастерства',r.pb],...cols.map((c,i)=>[c,r.vals[i]])].map(([label,value])=>el('span',{class:'cls-prog-pair'},el('span',{},label),el('strong',{},String(value)))))),
         el('span', { class: 'cls-prog-item-feats' }, ...featEls(r)))));
-    const laterTce = tceLv.filter(l => l > 5);
+    const current = rows[selLvl - 1];
+    // The class table gives improved versions the same name with a parenthesized value.
+    const upgrades = new Map();
+    for (const row of rows.slice(0, selLvl)) {
+      for (const feature of row.feats) {
+        if (feature.kind !== 'gone' && /\s+\([^)]*\)$/.test(feature.name)) {
+          upgrades.set(feature.name.replace(/\s+\([^)]*\)$/, ''), row.lvl);
+        }
+      }
+    }
+    const previous = rows.slice(0,selLvl-1).map(row => ({...row, feats: row.feats.filter(f => {
+      const latest = upgrades.get(f.name.replace(/\s+\([^)]*\)$/, ''));
+      return f.kind !== 'gone' && (!latest || latest <= row.lvl);
+    })})).filter(row => row.feats.length);
     return el('section', { class: 'cls-sec', 'data-sec': 'prog' },
       el('div', { class: 'cls-sec-hd' }, 'Развитие по уровням',
-        v === 'tce' ? el('span', { class: 'cls-prog-legend' }, el('span', { class: 'cls-prog-f is-tce' }, 'золотом — TCE'), ' · ', el('span', { class: 'cls-prog-f is-gone' }, 'заменено')) : null),
-      el('p', { class: 'cls-choice-hint' }, 'Нажмите на уровень, чтобы увидеть все его умения.'),
+        el('button', { class: 'cls-prog-all', 'aria-expanded': String(progAll), onClick: () => {
+          progAll = !progAll;
+          if (!progAll && selLvl > 5) selLvl = 1;
+          const section = detailEl.querySelector('[data-sec="prog"]');
+          section.replaceWith(buildProgressionSection(cls));
+          detailEl.querySelector('.cls-prog-all').focus({preventScroll:true});
+        } }, progAll ? 'Показать 1–5' : 'Показать 1–20')),
       table, list,
-      !progAll ? el('div', { class: 'cls-prog-more' },
-        el('button', { class: 'cls-prog-all', onClick: () => { progAll = true; rerender(); } }, 'Показать все 20 уровней'),
-        laterTce.length ? el('span', { class: 'cls-prog-more-tce' }, 'ещё TCE: ' + laterTce.join(', ') + ' ур.') : null)
-        : el('div', { class: 'cls-prog-more' },
-            el('button', { class: 'cls-prog-all', onClick: () => { progAll = false; rerender(); } }, 'Свернуть до 5 уровня')),
-    );
+      el('h3', {}, 'Новое на этом уровне · ' + selLvl),
+      el('p', {}, ...featEls(current)),
+      previous.length ? el('details', {}, el('summary', {}, 'Уже получено'),
+        ...previous.map(r => el('p', {}, r.lvl + ' ур. · ', ...featEls(r)))) : null);
   }
 
   // ── ④ Особенности и выборы 1-го уровня ──
@@ -2742,8 +3172,7 @@ function buildClassStep(st, goMech) {
           const card = el('button', {
             class: 'cls-opt' + (on ? ' is-on' : ''),
             onClick: () => {
-              pinnedRule = spec;
-              if (on) { showRule(spec); return; }
+              if (on) { openRuleSheet(spec); return; }
               cc.fighting_style = s.name;
               if (s.name !== 'Превосходная техника') delete cc.maneuver;
               save(); rerender();
@@ -2830,11 +3259,16 @@ function buildClassStep(st, goMech) {
       feats.length
         ? el('div', { class: 'cls-feat-line' },
             el('span', { class: 'cls-prof-label' }, 'Получаете автоматически'),
-            el('div', { class: 'cls-feat-chips' }, ...feats.map(f => el('span', { class: 'cls-feat' }, f))))
+            el('div', { class: 'cls-feat-explanations' }, ...feats.map(name => {
+              const row = progRows(cls,v)[0];
+              const feature = row.feats.find(f => f.name === name) || {name,kind:'phb'};
+              const short = levelOneHelp[name] || feature.short || RULES[feature.ruleKey]?.short;
+              return el('p', {}, el('button', {class:'cls-rule-link', onClick:()=>openRuleSheet({cls,level:{...row,feats:[feature]},title:name})},name), short ? ' — ' + short : '');
+            })))
         : null,
       ...blocks,
       !hasChoices && !clsSubclassList(st)
-        ? el('p', { class: 'cls-choice-hint' }, 'На 1 уровне больше выбирать нечего — особенности работают сами.')
+        ? el('p', { class: 'cls-choice-hint' }, 'Эти особенности появятся на листе персонажа. В этом блоке выбирать ничего не нужно.')
         : null,
     );
   }
@@ -2893,84 +3327,216 @@ function buildClassStep(st, goMech) {
     return h;
   }
 
-  /** Единая карточка подкласса для режимов A и B (решение @designer, ТЗ v0.26): маркер · название · описание, без бейджа. */
-  function subCard({ name, desc, on, mode, onPick, spec, extra = [] }) {
-    const marker = mode === 'A'
-      ? el('span', { class: 'cls-sub-radio' }, on ? '●' : '○')
-      : el('span', { class: 'cls-sub-mark' + (on ? ' is-on' : '') }, on ? '★ намечено' : '☆ наметить');
-    const hd = el('button', { class: 'cls-sub-hd', 'aria-pressed': on ? 'true' : 'false',
-      onClick: () => { pinnedRule = spec; onPick(); } },
-      mode === 'A' ? marker : null,
-      el('span', { class: 'cls-opt-name' }, name),
-      mode === 'B' ? marker : null,
-    );
-    const card = el('div', { class: 'cls-sub' + (on ? ' is-on' : '') },
-      el('div', { class: 'cls-sub-top' }, hd),
-      desc ? el('p', { class: 'cls-opt-desc' }, desc) : null,
-      ...extra,
-    );
-    card.querySelector('.cls-sub-top').append(ruleHook(card, spec));
-    return card;
+  function subclassDisclosure(title, children) {
+    return el('details', { class: 'cls-subclass-disclosure' },
+      el('summary', { class: 'cls-subclass-perk' }, title),
+      el('div', { class: 'cls-subclass-rule' }, ...children));
+  }
+
+  function subclassSpellName(name) {
+    const spell = SPELLS.find(sp => PL.norm(sp.name) === PL.norm(name));
+    return spell ? spellLink(spell) : name;
+  }
+
+  const isSpellColumn = heading => /^Заклинани/i.test(heading);
+
+  function subclassSpellTable({ head, t: rows }) {
+    const tableRows = rows.map(row => {
+      const cells = row.map((cell, index) => {
+        if (!isSpellColumn(head[index])) return el('td', {}, cell);
+        const spells = String(cell).split(',').flatMap((name, i) =>
+          [i ? ', ' : null, subclassSpellName(name.trim())]);
+        return el('td', {}, ...spells);
+      });
+      return el('tr', {}, ...cells);
+    });
+    return el('table', { class: 'cls-rules-t' },
+      el('thead', {}, el('tr', {}, ...head.map(heading => el('th', {}, heading)))),
+      el('tbody', {}, ...tableRows));
+  }
+
+  function subclassFeatureDetails(blocks, titles = [], expandedSpells = []) {
+    const knownTitles = new Set(titles.map(PL.norm));
+    const sections = [];
+    let title = 'Особенности';
+    let body = [];
+    const appendSection = () => {
+      if (!body.length) return;
+      const content = body.flatMap(block => block.t && block.head?.some(isSpellColumn)
+        ? [subclassSpellTable(block)] : renderRuleBlocks([block]));
+      if (title === 'Расширенный список заклинаний' && expandedSpells.length && !body.some(block => block.t)) {
+        content.push(el('p', {}, ...expandedSpells.flatMap((name, index) =>
+          [index ? ', ' : null, subclassSpellName(name)])));
+      }
+      sections.push(subclassDisclosure(title, content));
+    };
+    for (const block of blocks) {
+      const heading = block.h && PL.norm(block.h);
+      if (heading && heading === PL.norm(title)) continue;
+      if (heading && (!knownTitles.size || knownTitles.has(heading))) {
+        appendSection();
+        title = block.h;
+        body = [];
+      } else if (!/^Умения \d+[-–]го уровня:?$/i.test(block.p || '')) {
+        body.push(block);
+      }
+    }
+    appendSection();
+    return sections;
+  }
+
+  function artificerSubclassDetails(name, blocks) {
+    const spells = specialistSpells(name);
+    const table = blocks.findIndex(block => block.head?.includes('Уровень изобретателя') && block.head?.includes('Заклинание'));
+    const featuresStart = blocks.findIndex((block, index) => index > table && block.h);
+    const spellTitle = blocks.find(block => /^Заклинания /i.test(block.h || ''))?.h || 'Заклинания специализации';
+    const note = 'Вы получаете эти заклинания на указанных уровнях, и они всегда подготовлены. Они считаются заклинаниями изобретателя и не учитываются в общем количестве заклинаний, которые вы можете подготовить.';
+    const tool = ARTIFICER_PREVIEW_TOOLS[name];
+    const tools = el('p', { class: 'cls-subclass-perk' }, 'Владение ', toolLink(tool, {
+      label: tool.replace(/^Инструменты /, 'инструментами '),
+      note: 'Если у вас уже есть это владение, на 3-м уровне выберите другие ремесленные инструменты.',
+    }));
+    const features = featuresStart < 0 || table < 0 ? [] : blocks.slice(featuresStart);
+    let disclosures;
+    if (name === 'Алхимик' && features.length) {
+      const title = features[0].h;
+      const effects = features.findIndex(block => block.head?.includes('Эффект'));
+      // The source wraps the description of the sixth result onto a line after the table.
+      const content = features.slice(1).filter(block => block.h !== title);
+      if (effects >= 0 && features[effects + 1]?.p && features[effects].t.length === 6) {
+        const tableBlock = features[effects];
+        const rows = tableBlock.t.map((row, i) => i === 5
+          ? [row[0], row[1] + ' ' + features[effects + 1].p] : row);
+        content.splice(content.indexOf(tableBlock), 2, {...tableBlock, t:rows});
+      }
+      disclosures = [subclassDisclosure(title, renderRuleBlocks(content))];
+    } else {
+      disclosures = subclassFeatureDetails(features, SUBCLASS_FEATURES['Изобретатель']?.[name]?.features?.[3]);
+    }
+    return [
+      spells.length ? subclassDisclosure(spellTitle, [el('p', {}, note), ...spells]) : null,
+      name === 'Бронник' ? el('p', { class: 'cls-subclass-perk' }, 'Владение тяжёлыми доспехами') : null,
+      tools,
+      ...disclosures,
+    ];
+  }
+
+  function subclassRulesButton(spec) {
+    return el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openRuleSheet(spec) }, 'Подробные правила');
   }
 
   function buildSubclassSection(cls) {
     const subs = clsSubclassList(st);
     if (subs) {
       const lbl = SUBCLASS_PICK_LABEL[cls.id];
-      return el('section', { class: 'cls-sec', 'data-ck': 'subclass' },
-        el('div', { class: 'cls-sec-hd' }, lbl.title, el('span', { class: 'cls-sec-req' }, 'обязательно')),
-        el('p', { class: 'cls-choice-hint' }, 'Это ключевой выбор, который определяет вашу магию с первого уровня. ' + lbl.pick + '.'),
-        ...groupBySource(subs, s => s.source).flatMap(([code, arr]) => [
-          subGroupHeader(code),
-          el('div', { class: 'cls-sub-list' }, ...arr.map(s => {
-            const on = st.mecSubclass === s.id;
-            const lines = clsGrantLines(s.grants);
-            const extra = [
-              s.dmOnly ? el('p', { class: 'cls-sub-dm' }, 'Вариант из Руководства Мастера для злодеев — только с разрешения Мастера.') : null,
-            ];
-            if (on) extra.push(
-              lines.length ? el('div', { class: 'cls-sub-gives' },
-                el('span', { class: 'cls-prof-label' }, 'Что даёт на 1 уровне'),
-                el('ul', {}, ...lines.map(l => el('li', {}, l)))) : null,
-              ...buildSubclassNested(s),
-            );
-            return subCard({
-              name: s.name, desc: s.desc, on, mode: 'A', extra,
-              spec: { key: 'sub:' + s.id, title: s.name, short: s.desc, lines },
-              onPick: () => {
-                if (on) { showRule(pinnedRule); return; }
-                st.mecSubclass = s.id;
-                st.mecSubclassChoices = {};
-                save(); rerender();
-              },
-            });
-          })),
-        ]),
-      );
+      const section = el('section', {class:'cls-sec', 'data-ck':'subclass'}, el('h3', {}, lbl.title),
+        el('p', {}, 'Выберите специализацию на 1-м уровне.'));
+      const detail = el('div', {class:'cls-preview-detail'});
+      const buttons = new Map();
+      function preview(sub) {
+        const selected = st.mecSubclass === sub.id;
+        for (const [id,button] of buttons) button.setAttribute('aria-pressed', String(id === st.mecSubclass));
+        const lines = clsGrantLines(sub.grants);
+        const spec = {key:'sub:' + sub.id,title:sub.name,short:sub.desc,lines};
+        const { tools, spells_always, expanded_list, cantrips_bonus, spells_known_bonus, ...otherGrants } = sub.grants;
+        const summaries = clsGrantLines(otherGrants);
+        const blocks = RULES[spec.key]?.full || [];
+        const featureTitles = SUBCLASS_LVL1_FEATURES[sub.id]?.features?.map(feature => feature.title) || [];
+        const hasExpandedRule = blocks.some(block => block.h === 'Расширенный список заклинаний');
+        const spellGrants = [
+          ['Всегда подготовленные заклинания', spells_always],
+          ['Расширенный список заклинаний', hasExpandedRule ? null : expanded_list],
+          ['Бонусные заговоры', cantrips_bonus],
+          ['Дополнительно известные заклинания', spells_known_bonus],
+        ].flatMap(([title, names]) => names?.length
+          ? [subclassDisclosure(title, names.map(name => el('p', {}, subclassSpellName(name))))]
+          : []);
+        detail.replaceChildren(el('h4', {}, sub.name), el('p', {}, sub.desc));
+        if (sub.dmOnly) detail.append(el('p', {}, 'Требуется разрешение Мастера.'));
+        if (summaries.length) detail.append(el('ul', {}, ...summaries.map(line => el('li', {}, line))));
+        if (tools?.length) {
+          detail.append(el('p', { class: 'cls-subclass-tool' }, 'Владение инструментами: ', ...tools.flatMap((name, index) =>
+            [index ? ', ' : null, toolLink(name)])));
+        }
+        detail.append(...spellGrants, ...subclassFeatureDetails(blocks, featureTitles, expanded_list));
+        if (selected) detail.append(...buildSubclassNested(sub).filter(Boolean));
+        detail.append(subclassRulesButton(spec));
+      }
+      for (const [code,entries] of groupBySource(subs, sub=>sub.source)) {
+        const row = el('div', {class:'cls-preview-row'});
+        section.append(subGroupHeader(code),row);
+        for (const sub of entries) {
+          const button = el('button', { type: 'button', class: 'cls-sub-hd', 'data-subclass-id': sub.id, onClick: () => {
+            if (st.mecSubclass === sub.id) return;
+            st.mecSubclass = sub.id;
+            st.mecSubclassChoices = {};
+            save();
+            rerender();
+            detailEl.querySelector('[data-subclass-id="' + CSS.escape(sub.id) + '"]')?.focus({ preventScroll: true });
+          } }, sub.name);
+          buttons.set(sub.id,button); row.append(button);
+        }
+      }
+      section.append(detail);
+      preview(subs.find(sub => sub.id === st.mecSubclass) || subs[0]);
+      return section;
     }
     // Режим B — предпросмотр
     const lvl = SUBCLASS_LEVEL[cls.id] || 3;
     const list = Object.entries(SUBCLASS_DESCRIPTIONS).filter(([, d]) => d.class === cls.name);
     if (!list.length) return null;
-    const codeOf = ([, d]) => SOURCES.find(s => s.id === d.sourceId)?.code || '';
-    const det = el('details', { class: 'cls-sec cls-sub-preview' },
-      el('summary', { class: 'cls-sec-hd' }, 'Уже думаете о специализации? ▾'),
-      el('p', { class: 'cls-choice-hint' },
-        `Подкласс выбирается на ${lvl}-м уровне. Здесь можно наметить направление — это ни к чему не обязывает.`),
-      ...groupBySource(list, codeOf).flatMap(([code, arr]) => [
-        subGroupHeader(code),
-        el('div', { class: 'cls-sub-list' }, ...arr.map(([name, d]) => {
-          const on = st.mecSubclassPreview === name;
-          return subCard({
-            name, desc: d.description, on, mode: 'B',
-            spec: { key: `subprev:${cls.name}:${name}`, title: name, short: d.description },
-            onPick: () => { st.mecSubclassPreview = on ? null : name; save(); rerender(); },
-          });
-        })),
-      ]),
-    );
-    if (st.mecSubclassPreview) det.open = true;
-    return det;
+    const codeOf = ([, d]) => d.source || SOURCES.find(s => s.id === d.sourceId)?.code || '';
+    const selected = list.some(([name]) => name === st.mecSubclassPreview) ? st.mecSubclassPreview : null;
+    const detail = el('div', {class:'cls-preview-detail'});
+    const wizard = cls.id === 'wizard';
+    const section = el('section', { class: 'cls-sec cls-sub-preview', 'data-sec': 'subclass-preview' },
+      el('h3', {}, wizard ? 'Магические традиции' : 'Специализации'),
+      el('p', {}, wizard
+        ? 'Магическую традицию выбирают при повышении до 2-го уровня.'
+        : 'Умения специализации откроются на ' + lvl + '-м уровне.'));
+    const buttons = new Map();
+    function preview(name) {
+      for (const [key,button] of buttons) {
+        button.setAttribute('aria-pressed', String(key === st.mecSubclassPreview));
+      }
+      const data = SUBCLASS_DESCRIPTIONS[name];
+      const description = name === 'Алхимик'
+        ? 'Алхимик — мастер зелий и экспериментальных формул. Он создаёт лечебные смеси, яды и вызывает взрывные реакции прямо в разгаре приключения.'
+        : data.description;
+      const spec = {key:'subprev:' + cls.name + ':' + name, title:name, short:description};
+      const featureList = el('div', { class: 'cls-subclass-features' });
+      detail.replaceChildren(el('h4', {}, name), el('p', {}, description), featureList, subclassRulesButton(spec));
+      const populateFeatures = rule => {
+        if (!detail.contains(featureList)) return;
+        const blocks = rule?.full || [];
+        const features = ARTIFICER_PREVIEW_TOOLS[name] && cls.id === 'artificer'
+          ? artificerSubclassDetails(name, blocks)
+          : subclassFeatureDetails(blocks, SUBCLASS_FEATURES[cls.name]?.[name]?.features?.[lvl]);
+        const perks = features.filter(Boolean);
+        if (perks.length) featureList.append(
+          el('h5', { class: 'cls-subclass-level' }, 'Что даёт специализация на ' + lvl + '-м уровне'),
+          ...perks,
+        );
+      };
+      if (_rulesSubprev) populateFeatures(_rulesSubprev[spec.key]);
+      else resolveRule(spec).then(populateFeatures).catch(console.error);
+    }
+    for (const [code,entries] of groupBySource(list, codeOf)) {
+      const row = el('div', {class:'cls-preview-row'});
+      section.append(subGroupHeader(code),row);
+      for (const [name] of entries) {
+        const button = el('button', { type: 'button', class: 'cls-sub-hd', onClick: () => {
+          if (st.mecSubclassPreview === name) return;
+          st.mecSubclassPreview = name;
+          save();
+          preview(name);
+        } }, name);
+        buttons.set(name,button); row.append(button);
+      }
+    }
+    section.append(detail);
+    preview(selected || list[0][0]);
+    return section;
   }
 
   function updateDetail() {
@@ -2988,6 +3554,15 @@ function buildClassStep(st, goMech) {
       b.addEventListener('mouseleave', hideSrcTip);
       return b;
     });
+    const exampleKey = cls.id === 'ranger' && clsVariant(st) === 'tce' ? 'rangerTce' : cls.id;
+    const playExample = CLASS_PLAY_EXAMPLES[exampleKey].map(part => {
+      if (typeof part === 'string') return part;
+      const title = part.name;
+      const classFeature = cls.name + ':' + (LEVEL_TEXT_ALIAS[title] || featNorm(title));
+      return el('button', { type: 'button', class: 'cls-rule-link', 'aria-haspopup': 'dialog',
+        onClick: event => openRuleSheet({ title, classFeature }, event.currentTarget),
+      }, part.label || title);
+    });
     checklistEl = el('div', { class: 'cls-checklist', role: 'status' });
     renderChecklist();
 
@@ -3003,13 +3578,13 @@ function buildClassStep(st, goMech) {
       el('p', { class: `mech-cls-rp rp-${cls.rp}` }, rpLabel(cls)),
       el('p', { class: 'mech-cls-rp rp-1' }, 'Ключевые характеристики: ' + cls.stats),
       el('p', { class: 'mech-cls-desc' }, cls.desc),
-      buildProgressionSection(cls),
+      el('p', { class: 'mech-cls-play' }, ...playExample),
       buildProfBlock(cls),
       buildSkillBlock(),
+      buildProgressionSection(cls),
       buildLvl1Section(cls),
       buildSubclassSection(cls),
     ].filter(Boolean));
-    showRule(pinnedRule);
   }
 
   function updateList() {
@@ -3053,7 +3628,7 @@ function buildClassStep(st, goMech) {
       );
       function pick() {
           // ТЗ 4.4.2 «Смена класса»: сбрасываются все зависимые выборы
-          if (st.mecClass !== cls.id) { clsResetForNewClass(st); eqResetForClass(st); pinnedRule = null; progAll = false; selLvl = null; }
+          if (st.mecClass !== cls.id) { clsResetForNewClass(st); eqResetForClass(st); progAll = false; selLvl = 1; }
           st.mecClass = cls.id;
           scheduleSave(st);
           listEl.querySelectorAll('.mech-cls-item').forEach(b =>
@@ -3080,18 +3655,10 @@ function buildClassStep(st, goMech) {
       if (selBtn) selBtn.after(detailEl);
       else listEl.after(detailEl);
     } else if (detailEl.parentElement !== layoutEl) {
-      layoutEl.insertBefore(detailEl, rulesEl.parentElement === layoutEl ? rulesEl : null);
+      layoutEl.append(detailEl);
     }
   }
   mq.addEventListener('change', placeDetail);
-  // Панель «Правило» — третья колонка только на ≥1200 px; уже — шторка по «ⓘ»
-  function placeRules() {
-    if (WIDE.matches) { layoutEl.append(rulesEl); layoutEl.classList.add('has-rules'); }
-    else { rulesEl.remove(); layoutEl.classList.remove('has-rules'); }
-  }
-  WIDE.addEventListener('change', placeRules);
-  placeRules();
-
   updateList();
   updateDetail();
   updateFoot();
@@ -3107,8 +3674,16 @@ function buildClassStep(st, goMech) {
 // ─── Race data ────────────────────────────────────────────────────────────────
 
 const RACE_DATA = {
-  // 2026-09-27 (заказчик): расы не из PHB удалены из данных — в них были ошибки и выдуманные записи
-  // (docs/reviews/2026-09-27_dndsu-content-audit.md). Будут заведены заново по dnd.su.
+  ...Object.fromEntries(Object.entries(Object.groupBy(IMPORTED_RACES, race => race.source)).map(([source, editions]) =>
+    [source, Object.values(Object.groupBy(editions, race => race.name)).map(versions => ({
+      ...versions[0],
+      desc: versions[0].description,
+      variants: versions.map(version => version.variant).filter(Boolean),
+      sub: versions.some(version => version.variant)
+        ? versions.map(version => version.variant).filter(Boolean)
+        : versions[0].subraces?.map(subrace => subrace.name) || [],
+    }))])),
+
   PHB: [
     { name: 'Дварф',      sub: ['Горный', 'Холмовой'],       desc: 'Стойкий подземный народ с многовековой традицией кузнечного дела и горной добычи. Непоколебимы в бою, верны клану и слову.' },
     { name: 'Эльф',       sub: ['Высший', 'Лесной', 'Тёмный эльф (дроу)'], desc: 'Долгоживущий изящный народ с врождённой связью с магией. Острые чувства, природная грация и глубокая память делают эльфов превосходными магами и лучниками.' },
@@ -3152,10 +3727,10 @@ const ARTISAN_TOOLS = EQ.TOOL_NAMES.artisan;
 // previously the picked value was written to `st.mecEquipChoices['cls_tool_...']` but never
 // read back anywhere, so the choice had no effect on the final sheet or PDF either way.
 const CLASS_TOOL_CHOICE = {
-  bard:      { label: 'Музыкальный инструмент', type: 'instrument', count: 3 },
-  artificer: { label: 'Ремесленный инструмент (на выбор)', type: 'artisan', count: 1 },
-  monk:      { label: 'Инструмент (на выбор)', groups: [
-                 { label: 'Инструменты ремесла',     type: 'artisan' },
+  bard:      { label: 'Музыкальные инструменты', type: 'instrument', count: 3 },
+  artificer: { label: 'Ремесленный инструмент', type: 'artisan', count: 1 },
+  monk:      { label: 'Ремесленный или музыкальный инструмент', groups: [
+                 { label: 'Ремесленные инструменты',     type: 'artisan' },
                  { label: 'Музыкальные инструменты', type: 'instrument' },
                ] },
 };
@@ -3213,7 +3788,10 @@ function mecBgFeature(st) {
   if (!bg) return null;
   if (bg.name !== 'Собственная предыстория') {
     const f = BG_FEATURES[bg.name];
-    return f ? { title: f.title, paras: f.paras || [f.text], src: bg.name, custom: false } : null;
+    if (!f) return null;
+    const story = mecBgStory(st, bg);
+    const paras = f.paras || [f.text];
+    return { title: f.title, paras: story ? [...paras, `${bg.storyChoice.label} «${story.name}». ${story.use}`] : paras, src: bg.name, custom: false };
   }
   const sel = st.mecBgFeature || {};
   if (sel.custom) {
@@ -3237,6 +3815,7 @@ function mecBgFeature(st) {
 //                              proficient», SCAG), отдельного выбора нет.
 // Без `item` — только владение, в снаряжение ничего не попадает (Благородный, Преступник, Чужеземец).
 const BACKGROUND_DATA = {
+  ...Object.groupBy(EXPANSION_BACKGROUNDS, bg => bg.source),
   // 2026-09-27 (заказчик): предыстории не из PHB удалены из данных — названия, навыки и снаряжение расходились с dnd.su
   // (docs/reviews/2026-09-27_dndsu-content-audit.md). Будут заведены заново по dnd.su.
   PHB: [
@@ -3405,6 +3984,10 @@ const BACKGROUND_DATA = {
       desc: 'Возможно, вы захотите изменить некоторые особенности предыстории, чтобы они лучше подходили вашему персонажу или игровому миру. Для создания собственной предыстории вы можете изменить одно умение на любое другое, выбрать два любых навыка и выбрать владение инструментами и языками, чтобы в сумму их было не больше двух, из образцов других предысторий. Вы можете взять набор снаряжения из выбранной предыстории или потратить золото для закупки снаряжения, как сказано в главе 5. И наконец, выберите две черты характера, один идеал, одну привязанность и одну слабость.',
     },
   ],
+  SCAG: SCAG_BACKGROUNDS,
+  RLW: [HOUSE_AGENT],
+  EGW: [GRINNER, VOLSTRUCKER_AGENT],
+  VRGR: [HAUNTED_ONE, RAVENLOFT_INVESTIGATOR],
 };
 
 // ─── Race step ────────────────────────────────────────────────────────────────
@@ -3426,20 +4009,7 @@ function buildRaceStep(st, goMech) {
     const [srcId, raceName] = st.mecRace.split('::');
     const raceObj = (RACE_DATA[srcId] || []).find(r => r.name === raceName);
     if (!raceObj) return;
-    const srcObj = (SOURCEBOOKS['5e'] || []).find(s => s.id === srcId);
-
-    const badge = el('span', { class: 'mech-race-src-badge' }, srcId);
-    if (srcObj) {
-      badge.addEventListener('mouseenter', e => showSrcTip(e, srcObj));
-      badge.addEventListener('mouseleave', hideSrcTip);
-    }
-
-    // ── Race desc lookup (must be before ASI block) ──
-    const _rn = raceObj.name;
-    const raceDesc = RACE_DESCRIPTIONS[_rn]
-      || RACE_DESCRIPTIONS[RACE_DESC_ALIASES[_rn]]
-      || RACE_DESCRIPTIONS[_rn.replace(' (Чистокровный)', '')]
-      || RACE_DESCRIPTIONS[_rn.replace(/\s*\([^)]+\)$/, '')]; // strip any trailing (…) suffix
+    const raceDesc = mecRaceDescription(st);
 
     // ── ASI block ──
     // 2026-09-11 (заказчик, UX-правка): бонус подрасы больше не показывается как
@@ -3455,7 +4025,7 @@ function buildRaceStep(st, goMech) {
     // прямо здесь, парой инлайновых <select>, в том же стиле, что и пикер муз. инструмента
     // барда на шаге снаряжения (классы equip-choice-sel/equip-choice-wrap/equip-choice-arrow).
     // Без пустого состояния — сразу подставляются первые две подходящие характеристики.
-    const isHalfElf = raceObj.name === 'Полуэльф';
+    const isHalfElf = srcId === 'PHB' && raceObj.name === 'Полуэльф';
 
     function buildHalfElfAsiInline() {
       const pickable = ABILITIES.filter(a => a.key !== 'cha');
@@ -3519,20 +4089,19 @@ function buildRaceStep(st, goMech) {
     const statsChipsEl = el('div', { class: 'mech-race-stats' });
     function renderStatsChips() {
       statsChipsEl.innerHTML = '';
-      let speed = raceDesc?.speed;
-      if (st.mecSubrace) {
-        const sInfo = (raceDesc?.subraces || []).find(sd =>
-          sd.name === st.mecSubrace || sd.name.includes(st.mecSubrace) || st.mecSubrace.includes(sd.name.split(' ')[0]));
-        if (sInfo?.speed) speed = sInfo.speed;
-      }
-      const hasAny = speed || raceDesc?.size || raceDesc?.languages;
-      statsChipsEl.style.display = hasAny ? '' : 'none';
-      if (!hasAny) return;
-      statsChipsEl.append(
-        speed              ? el('span', { class: 'mech-race-stat-chip' }, `⚡ ${speed} фут.`) : null,
-        raceDesc.size      ? el('span', { class: 'mech-race-stat-chip' }, `📐 ${raceDesc.size}`) : null,
-        raceDesc.languages ? el('span', { class: 'mech-race-stat-chip mech-race-stat-chip--lang' }, `🗣 ${raceDesc.languages}`) : null,
-      );
+      const subrace = st.mecSubrace && raceDesc?.subraces?.find(row => row.name === st.mecSubrace);
+      const walking = subrace?.speed ?? raceDesc?.speed;
+      const movement = DV.specialMovement(raceDesc, walking, subrace);
+      const size = mecRaceSize(st);
+      const chips = [
+        walking ? el('span', { class: 'mech-race-stat-chip' }, `⚡ ${walking} фут.`) : null,
+        ...[['climb', 'Лазание'], ['fly', 'Полёт'], ['swim', 'Плавание']].map(([key, label]) => movement[key]
+          ? el('span', { class: 'mech-race-stat-chip' }, `${label} ${movement[key]} фут.`) : null),
+        size ? el('span', { class: 'mech-race-stat-chip' }, `📐 ${size}`) : null,
+        raceDesc?.languages ? el('span', { class: 'mech-race-stat-chip mech-race-stat-chip--lang' }, `🗣 ${raceDesc.languages}`) : null,
+      ].filter(Boolean);
+      statsChipsEl.replaceChildren(...chips);
+      statsChipsEl.hidden = !chips.length;
     }
     renderStatsChips();
 
@@ -3786,7 +4355,7 @@ function buildRaceStep(st, goMech) {
       // here: Альтернативный now carries its own trait («Черта», feat choice) that must
       // still render. Only renderAsiBlock's subAsi (fixed +N by subrace) should skip it,
       // since Альтернативный's ASI is entirely player-chosen via mecVariantHumanAsi.
-      const allTraits = mecActiveRaceTraits(raceObj.name, st.mecSubrace);
+      const allTraits = mecActiveRaceTraits(st);
       traitsBlockEl.style.display = allTraits.length ? '' : 'none';
       if (!allTraits.length) return;
       traitsBlockEl.append(
@@ -3796,19 +4365,85 @@ function buildRaceStep(st, goMech) {
     }
     renderTraitsBlock();
 
-    detailEl.append(
-      el('div', { class: 'mech-cls-header' },
-        el('h3', { class: 'mech-cls-name' }, raceObj.name),
-        badge,
-      ),
-      el('p', { class: 'mech-cls-desc' }, raceObj.desc),
-      statsChipsEl,
-      poolHost,
+    const editions = books.filter(book => RACE_DATA[book.id].some(race => race.name === raceName));
+    const sources = el('div', { class: 'mech-race-editions' },
+      el('span', { class: 'mech-pr-section' }, 'Источник'),
+      editions.length > 1
+        ? el('div', { class: 'mech-subrace-btns', role: 'group', 'aria-label': 'Источник расы' },
+          ...editions.map(book => bookButton(book, srcId === book.id, () => {
+            selectRace(book.id, raceName);
+            detailEl.querySelector('[aria-label="Источник расы"] [aria-pressed="true"]')?.focus({ preventScroll: true });
+          })))
+        : el('span', { class: 'mech-race-edition-name' }, editions[0]?.name || srcId));
+    detailEl.append(el('div', { class: 'mech-cls-header' },
+      el('h3', { class: 'mech-cls-name' }, raceObj.name)),
+    sources,
+    el('p', { class: 'mech-cls-desc' }, raceDesc?.description || raceObj.desc),
+    statsChipsEl,
+    poolHost);
+    if (raceDesc.sizes) detailEl.append(
+      el('p', { class: 'mech-pr-section' }, 'Размер'),
+      el('div', { class: 'mech-subrace-btns', role: 'group', 'aria-label': 'Размер расы' },
+        ...raceDesc.sizes.map(size => el('button', {
+          type: 'button', class: 'mech-subrace-btn' + (size === st.mecRaceSize ? ' is-selected' : ''),
+          'aria-pressed': String(size === st.mecRaceSize),
+          onClick: event => {
+            st.mecRaceSize = size;
+            for (const button of event.currentTarget.parentElement.children) {
+              const selected = button === event.currentTarget;
+              button.classList.toggle('is-selected', selected);
+              button.setAttribute('aria-pressed', String(selected));
+            }
+            renderStatsChips();
+            scheduleSave(st);
+            updateRaceFoot();
+          },
+        }, size))),
     );
+    if (raceDesc.partialRules) detailEl.append(el('p', { class: 'cls-choice-hint' }, 'Ситуативные черты и особые действия применяются по тексту правил.'));
+    if (raceDesc.flexibleAsi || raceDesc.abilityChoice) {
+      const bonuses = el('div', { class: 'mech-race-edition-asi' });
+      function renderFlexibleAsi(focusLabel) {
+        const mode = st.mecEditionAsiMode || 'two';
+        const picks = st.mecEditionAsi || [];
+        const amounts = raceDesc.abilityChoice || (mode === 'three' ? [1, 1, 1] : [2, 1]);
+        const modes = el('select', { class: 'equip-choice-sel', 'aria-label': 'Распределение расовых бонусов' },
+          el('option', { value: 'two' }, '+2 и +1'), el('option', { value: 'three' }, '+1 к трём характеристикам'));
+        modes.value = mode;
+        modes.addEventListener('change', () => {
+          st.mecEditionAsiMode = modes.value;
+          st.mecEditionAsi = picks.slice(0, modes.value === 'three' ? 3 : 2);
+          scheduleSave(st);
+          renderFlexibleAsi(modes.getAttribute('aria-label'));
+          updateRaceFoot();
+        });
+        bonuses.replaceChildren(el('p', { class: 'mech-pr-section' }, 'Бонусы характеристик'), raceDesc.flexibleAsi ? modes : null,
+          el('div', { class: 'mech-subrace-btns' }, ...amounts.map((amount, index) => {
+            const label = `Характеристика ${index + 1} (+${amount})`;
+            const select = el('select', { class: 'equip-choice-sel', 'aria-label': label },
+              el('option', { value: '' }, `+${amount} · выберите`),
+              ...ABILITIES.filter(({ key }) => !raceDesc.asi?.[key] && !picks.some((value, i) => value === key && i !== index))
+                .map(({ key, label }) => el('option', { value: key }, label)));
+            select.value = picks[index] || '';
+            select.addEventListener('change', () => {
+              const next = [...picks];
+              next[index] = select.value;
+              st.mecEditionAsi = next;
+              scheduleSave(st);
+              renderFlexibleAsi(label);
+              updateRaceFoot();
+            });
+            return select;
+          })));
+        if (focusLabel) [...bonuses.querySelectorAll('select')].find(select => select.getAttribute('aria-label') === focusLabel)?.focus({ preventScroll: true });
+      }
+      renderFlexibleAsi();
+      detailEl.append(bonuses);
+    }
 
     // B-24 (ТЗ 4.4.8, v0.43): «Наследие драконов» — обязательный выбор сразу под расой, как подраса у эльфа
     // (термин dnd.su; подрасой не называем). Данные прежние: st.mecDeviceChoices['Наследие драконов'].
-    const ancTrait = mecActiveRaceTraits(raceObj.name, st.mecSubrace).find(t => t.recordAs === 'dragonAncestry' && t.devices?.length);
+    const ancTrait = mecActiveRaceTraits(st).find(t => t.recordAs === 'dragonAncestry' && t.devices?.length);
     if (ancTrait) detailEl.append(el('p', { class: 'mech-pr-section' }, `${ancTrait.title}:`), devicePicker(ancTrait));
 
     // 2026-09-11 (заказчик, UX-правка): выбор подрасы — сразу под чипами скорости/размера/
@@ -3834,22 +4469,29 @@ function buildRaceStep(st, goMech) {
       }
       if (st.mecSubrace) updateSubraceDesc(st.mecSubrace);
       detailEl.append(
-        el('p', { class: 'mech-pr-section' }, 'Подраса:'),
+        el('p', { class: 'mech-pr-section' }, raceObj.variants?.length ? 'Вариант' : 'Подраса:'),
         el('div', { class: 'mech-subrace-btns' },
           ...raceObj.sub.map(s =>
             el('button', {
               class: `mech-subrace-btn${st.mecSubrace === s ? ' is-selected' : ''}`,
-              onClick: () => {
+              onClick: event => {
                 const prev = st.mecSubrace;
                 st.mecSubrace = s;
+                if (raceObj.variants?.length) {
+                  resetRaceVariantChoices();
+                  scheduleSave(st);
+                  updateDetail();
+                  updateRaceFoot();
+                  return;
+                }
                 // Clear Variant Human bonus picks when switching away from Вариант
                 if (prev === 'Альтернативный' && s !== 'Альтернативный') st.mecVariantHumanAsi = {};
                 // 2026-09-26: навыки, выбранные по черте подрасы (Альтернативный → «Навык»),
                 // не должны переживать смену подрасы — обрезаем до нового требуемого числа.
-                const reqSkills = mecRequiredRaceSkillCount(raceObj.name, s);
+                const reqSkills = mecRequiredRaceSkillCount(st, s);
                 if ((st.mecRaceSkills || []).length > reqSkills) st.mecRaceSkills = (st.mecRaceSkills || []).slice(0, reqSkills);
                 scheduleSave(st);
-                detailEl.querySelectorAll('.mech-subrace-btn').forEach(b =>
+                event.currentTarget.parentElement.querySelectorAll('.mech-subrace-btn').forEach(b =>
                   b.classList.toggle('is-selected', b.textContent === s)
                 );
                 updateSubraceDesc(s);
@@ -3927,22 +4569,22 @@ function buildRaceStep(st, goMech) {
     if (!st.mecRace) return;
     const poolPanel = buildPoolPanel(st, 'race', () => { updateDetail(); updateRaceFoot(); });
     poolHost.replaceChildren(...(poolPanel ? [poolPanel] : []));
-    const langMissing = mecActiveRaceTraits(st.mecRace.split('::')[1], st.mecSubrace)
+    const langMissing = mecActiveRaceTraits(st)
       .some(t => t.choice?.type === 'language' && ((st.mecRaceChoices || {})[t.title] || []).filter(Boolean).length < (t.choice.count || 1));
     const repMissing = false; // П4: замена — в окне конфликтов
     const [srcId, raceName] = st.mecRace.split('::');
     const raceObj = (RACE_DATA[srcId] || []).find(r => r.name === raceName);
     const needsSub = raceObj?.sub?.length > 0;
     const vhIncomplete = _isVariantHuman() && Object.keys(st.mecVariantHumanAsi || {}).length < 2;
-    const heIncomplete = _isHalfElf() && Object.keys(st.mecHalfElfAsi || {}).length < 2;
-    const requiredSkills = mecRequiredRaceSkillCount(raceName, st.mecSubrace);
+    const heIncomplete = srcId === 'PHB' && _isHalfElf() && Object.keys(st.mecHalfElfAsi || {}).length < 2;
+    const requiredSkills = mecRequiredRaceSkillCount(st);
     const skillsIncomplete = requiredSkills > 0 && (st.mecRaceSkills || []).length < requiredSkills;
     const missingDevices = mecMissingRequiredDevices(st);
-    const featMissing = mecActiveRaceTraits(raceName, st.mecSubrace) // B-18: черта не выбрана — «Далее» закрыто
+    const featMissing = mecActiveRaceTraits(st) // B-18: черта не выбрана — «Далее» закрыто
       .some(t => t.choice?.type === 'feat' && ((st.mecRaceChoices || {})[t.title] || []).filter(Boolean).length < (t.choice.count || 1));
     const featChoicesMissing = mecFeatChoicesMissing(st, 'race').length > 0; // П10
     const blocked = (needsSub && !st.mecSubrace) || vhIncomplete || heIncomplete || skillsIncomplete
-      || missingDevices.length > 0 || langMissing || repMissing || featMissing || featChoicesMissing;
+      || missingDevices.length > 0 || langMissing || repMissing || featMissing || featChoicesMissing || editionChoicesMissing(st).length > 0;
     const tipText = !st.mecSubrace && needsSub ? 'Выберите подрасу, чтобы продолжить'
       : (vhIncomplete || heIncomplete) ? 'Выберите +1 к двум характеристикам'
       : skillsIncomplete ? 'Выберите навыки, чтобы продолжить'
@@ -3962,70 +4604,122 @@ function buildRaceStep(st, goMech) {
     footEl.append(btn);
   }
 
-  function selectRace(srcId, raceName) {
-    const key = `${srcId}::${raceName}`;
-    st.mecRace    = key;
-    st.mecSubrace = null;
-    st.mecVariantHumanAsi = {};
-    st.mecHalfElfAsi = {};
+  let bookFilter = '';
+  const search = el('input', { type: 'search', class: 'mech-race-search',
+    placeholder: 'Поиск расы', 'aria-label': 'Поиск расы', autocomplete: 'off' });
+  search.addEventListener('input', renderBooks);
+  const namesById = new Map((SOURCEBOOKS['5e'] || []).map(book => [book.id, book]));
+  const books = ['PHB', ...Object.keys(IMPORTED_RACE_BOOKS).filter(id => id !== 'PHB')]
+    .filter(id => RACE_DATA[id]?.length)
+    .map(id => namesById.get(id) || { id, name: IMPORTED_RACE_BOOKS[id] });
+  const filters = el('div', { class: 'mech-subrace-btns mech-race-source-filters', role: 'group', 'aria-label': 'Фильтр по книгам' });
+  function bookButton(book, selected, onClick) {
+    return el('button', {
+      type: 'button', class: 'mech-subrace-btn' + (selected ? ' is-selected' : ''),
+      title: book.name, 'aria-label': book.name, 'aria-pressed': String(selected), onClick,
+    }, book.id);
+  }
+  function resetRaceVariantChoices() {
     st.mecRaceSkills = [];
     st.mecRaceChoices = {};
     st.mecDeviceChoices = {};
+    st.mecEditionAsi = [];
+    st.mecEditionAsiMode = 'two';
+    st.mecRaceSize = null;
+  }
+
+  function selectRace(srcId, raceName) {
+    const key = `${srcId}::${raceName}`;
+    if (st.mecRace === key) return;
+    const previous = mecRaceDescription(st);
+    const sameRace = st.mecRace?.split('::')[1] === raceName;
+    st.mecRace = key;
+    const target = RACE_DATA[srcId]?.find(race => race.name === raceName);
+    if (!target?.sub.includes(st.mecSubrace)) st.mecSubrace = null;
+    const edition = mecRaceDescription(st);
+    if (!sameRace) {
+      st.mecSubrace = null;
+      st.mecVariantHumanAsi = {};
+      st.mecHalfElfAsi = {};
+      st.mecRaceChoices = {};
+      st.mecRaceSkills = [];
+      st.mecDeviceChoices = {};
+    } else {
+      const traits = mecActiveRaceTraits(st);
+      const skills = traits.find(trait => trait.skillChoice)?.skillChoice;
+      st.mecRaceSkills = skills ? (st.mecRaceSkills || [])
+        .filter(value => !skills.list || skills.list.includes(value)).slice(0, skills.count) : [];
+      st.mecRaceChoices = Object.fromEntries(Object.entries(st.mecRaceChoices || {}).filter(([title]) =>
+        traits.some(trait => trait.title === title && trait.choice?.type === previous?.traits?.find(old => old.title === title)?.choice?.type)));
+      st.mecDeviceChoices = Object.fromEntries(Object.entries(st.mecDeviceChoices || {}).filter(([title, value]) =>
+        traits.some(trait => trait.title === title && trait.devices?.some(device => device.name === value))));
+    }
+    if (!sameRace || !(edition?.flexibleAsi || edition?.abilityChoice)) {
+      st.mecEditionAsi = [];
+      st.mecEditionAsiMode = 'two';
+    }
+    if (!sameRace || !edition?.sizes?.includes(st.mecRaceSize)) st.mecRaceSize = null;
     scheduleSave(st);
-    listEl.querySelectorAll('.mech-cls-item').forEach(b =>
-      b.classList.toggle('is-selected', b.dataset.key === key)
-    );
+    listEl.querySelectorAll('.mech-cls-item').forEach(button =>
+      button.classList.toggle('is-selected', button.dataset.key === key));
     updateDetail();
     updateRaceFoot();
   }
 
-  // 2026-09-11 (заказчик, UX-правка, не код): пока полный перенос ~93 рас с ttg.club не
-  // выверен, в списке показываем только PHB — это фильтр на отображение, а не удаление
-  // данных: RACE_DATA для остальных допов остаётся в коде как есть, так что
-  // возврат к полному списку — это снова одна строка здесь, без повторного ввода данных.
-  const books = (SOURCEBOOKS['5e'] || []).filter(b => b.id === 'PHB');
-  books.forEach(book => {
-    const races = (RACE_DATA[book.id] || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'ru'));
-    if (!races.length) return;
-
-    const chevron = el('span', { class: 'mech-race-chevron' }, '▾');
-    const groupLabel = el('button', { class: 'mech-race-group-hd' },
-      el('span', { class: 'mech-race-group-id' }, book.id),
-      chevron,
-    );
-    groupLabel.addEventListener('click', () => {
-      const items = listEl.querySelectorAll(`[data-group="${book.id}"]`);
-      const hidden = items[0]?.style.display === 'none';
-      items.forEach(b => { b.style.display = hidden ? '' : 'none'; });
-      chevron.style.transform = hidden ? '' : 'rotate(-90deg)';
-    });
-    listEl.append(groupLabel);
-
-    races.forEach(race => {
-      const key = `${book.id}::${race.name}`;
-      const btn = el('button', {
-        class: `mech-cls-item${st.mecRace === key ? ' is-selected' : ''}`,
-        onClick: () => selectRace(book.id, race.name),
-      }, race.name);
-      btn.dataset.key   = key;
-      btn.dataset.group = book.id;
-      listEl.append(btn);
-    });
-  });
+  function renderBooks() {
+    listEl.replaceChildren();
+    const query = eNorm(search.value);
+    for (const book of books.filter(entry => !bookFilter || entry.id === bookFilter)) {
+      const races = RACE_DATA[book.id].filter(race => !query ||
+        [race.name, race.originalName, ...race.sub].some(name => eNorm(name).includes(query)))
+        .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+      if (!races.length) continue;
+      const chevron = el('span', { class: 'mech-race-chevron' }, '▾');
+      const group = races.map(race => {
+        const key = `${book.id}::${race.name}`;
+        return el('button', {
+          type: 'button', class: 'mech-cls-item' + (st.mecRace === key ? ' is-selected' : ''),
+          'data-key': key, 'data-group': book.id, onClick: () => selectRace(book.id, race.name),
+        }, race.name);
+      });
+      const heading = el('button', { type: 'button', class: 'mech-race-group-hd', title: book.name,
+        'aria-expanded': 'true', onClick: () => {
+          const collapsed = heading.getAttribute('aria-expanded') === 'true';
+          group.forEach(button => { button.hidden = collapsed; });
+          heading.setAttribute('aria-expanded', String(!collapsed));
+          chevron.style.transform = collapsed ? 'rotate(-90deg)' : '';
+        },
+      }, el('span', { class: 'mech-race-group-id' }, book.id), chevron);
+      listEl.append(heading, ...group);
+    }
+    if (!listEl.childElementCount) listEl.append(el('p', { class: 'mech-cls-ph', role: 'status' }, 'Ничего не найдено'));
+  }
+  const filterBooks = [{ id: 'Все', name: 'Все книги' }, ...books];
+  for (const book of filterBooks) filters.append(bookButton(book, book.id === 'Все', event => {
+    bookFilter = book.id === 'Все' ? '' : book.id;
+    for (const button of filters.children) {
+      const selected = button === event.currentTarget;
+      button.classList.toggle('is-selected', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    renderBooks();
+  }));
+  renderBooks();
 
   updateRaceFoot();
   updateDetail();
 
   return el('div', { class: 'mech-step-body' },
     el('h2', { class: 'mech-step-title' }, 'Выберите расу'),
-    el('div', { class: 'mech-cls-layout' }, el('div', { class: 'mech-list-wrap' }, listEl), detailEl),
+    filters,
+    el('div', { class: 'mech-cls-layout' }, el('div', { class: 'mech-list-wrap mech-race-list-wrap' }, search, listEl), detailEl),
     footEl,
   );
 }
 
 // ─── Background multiselect helper ───────────────────────────────────────────
 
-function buildBgMultiSel({ label, max, maxPerGroup, groups, onChange, onClose = null, initialSelected = [], blocked = new Map() }) {
+function buildBgMultiSel({ explainOption = null, label, max, maxPerGroup, groups, onChange, onClose = null, initialSelected = [], blocked = new Map() }) {
   let dirty = false; // B-21: после закрытия списка с изменениями — перерисовать шаг (замки в других полях)
   const mpg = maxPerGroup !== undefined ? maxPerGroup : (groups.length > 1 ? 1 : max);
   const sel = new Map(groups.map((_, i) => [i, new Set()]));
@@ -4061,7 +4755,7 @@ function buildBgMultiSel({ label, max, maxPerGroup, groups, onChange, onClose = 
   }
 
   groups.forEach((grp, gi) => {
-    const opts = grp.type === 'fixed' ? [grp.value] : bgChoiceOptions(grp.type);
+    const opts = grp.type === 'fixed' ? [grp.value] : (grp.list || bgChoiceOptions(grp.type));
     panel.append(el('div', { class: 'mech-bg-ms-group' }, grp.label));
     opts.forEach(o => {
       const key     = `${grp.type}::${o}`;
@@ -4073,7 +4767,7 @@ function buildBgMultiSel({ label, max, maxPerGroup, groups, onChange, onClose = 
         return;
       }
       const checkEl = el('span', { class: 'mech-bg-ms-check' });
-      const itemEl  = el('div', { class: 'mech-bg-ms-item' }, checkEl, el('span', {}, o));
+      const itemEl = el('button', { type:'button', class: 'mech-bg-ms-item' }, checkEl, el('span', {}, o), explainOption ? el('small', {}, explainOption(o)) : null);
       itemEl.addEventListener('click', () => {
         const groupSel = sel.get(gi);
         if (groupSel.has(key)) { groupSel.delete(key); }
@@ -4137,8 +4831,8 @@ function buildBackgroundStep(st, goMech) {
       detailEl.append(el('p', { class: 'mech-cls-ph' }, 'Выберите предысторию'));
       return;
     }
-    const [srcId, bgName] = st.mecBackground.split('::');
-    const bgObj  = (BACKGROUND_DATA[srcId] || []).find(b => b.name === bgName);
+    const [srcId] = st.mecBackground.split('::');
+    const bgObj = mecBgObj(st);
     if (!bgObj) return;
     const srcObj = (SOURCEBOOKS['5e'] || []).find(s => s.id === srcId);
 
@@ -4182,6 +4876,52 @@ function buildBackgroundStep(st, goMech) {
     const bgGrants = buildCharacterGrants(st);
     const locksFor = ci => mecLocksAll(st, PL.POOLS.map(p => `background:background_${p}:${ci}`), bgGrants);
     const toolProfSelects = [];
+    let houseRow = null;
+    if (bgObj.houses) {
+      const current = st.mecBgChoiceData.house || '';
+      checkers.push(() => Object.hasOwn(bgObj.houses, current));
+      const select = el('select', { class: 'mech-bg-select', 'aria-label': 'Дом' },
+        el('option', { value: '' }, 'Выберите Дом'),
+        ...Object.keys(bgObj.houses).map(house => el('option', { value: house }, house)));
+      select.value = current;
+      select.addEventListener('change', () => {
+        st.mecBgChoiceData = { house: select.value };
+        scheduleSave(st);
+        updateDetail();
+      });
+      houseRow = el('label', { class: 'mech-bg-row' },
+        el('span', { class: 'mech-bg-row-label' }, 'Дом'), select);
+    }
+    let storyRow = null;
+    if (bgObj.storyChoice) {
+      const { key, label, options } = bgObj.storyChoice;
+      const selected = mecBgStory(st, bgObj);
+      checkers.push(() => !!selected);
+      const select = el('select', { class: 'mech-bg-select', 'aria-label': label },
+        el('option', { value: '' }, 'Выберите'),
+        ...options.map(option => el('option', { value: option.id }, option.name)));
+      select.value = selected?.id || '';
+      select.addEventListener('change', () => {
+        st.mecBgChoiceData[key] = select.value;
+        scheduleSave(st);
+        updateDetail();
+      });
+      storyRow = el('div', {},
+        el('label', { class: 'mech-bg-row' },
+          el('span', { class: 'mech-bg-row-label' }, label), select),
+        selected ? el('p', { class: 'cls-choice-hint' }, selected.use) : null);
+    }
+    let keepsakeRow = null;
+    if (bgObj.keepsake) {
+      const input = el('input', { class: 'shop-modal-inp', type: 'text', maxlength: '120', placeholder: 'Название предмета' });
+      input.value = st.mecBgChoiceData.keepsake || '';
+      input.addEventListener('input', () => {
+        st.mecBgChoiceData.keepsake = input.value;
+        scheduleSave(st);
+      });
+      keepsakeRow = el('label', { class: 'mech-bg-row' },
+        el('span', { class: 'mech-bg-row-label' }, bgObj.keepsake), input);
+    }
     let choiceIdx = 0;
     const EQUIP_CHOICE_TYPES = new Set(['instrument', 'artisan', 'gaming', 'bg_equipment']); // shown on equipment screen
     const choiceEls = (bgObj.choices || []).flatMap(ch => {
@@ -4226,7 +4966,7 @@ function buildBackgroundStep(st, goMech) {
         return [];
       }
       if (ch.type === 'pick2of3') {
-        const saved = st.mecBgChoiceData[ci] || [];
+        const saved = mecBgChoiceDataValue(st, ci, ch) || [];
         let cnt = saved.length;
         checkers.push(() => cnt >= 2);
         // дизайн 2026-09-27: мультиселект — в той же сетке «ПОДПИСЬ | контрол», что и select
@@ -4237,7 +4977,7 @@ function buildBackgroundStep(st, goMech) {
             onChange: (n, keys) => { cnt = n; st.mecBgChoiceData[ci] = keys; scheduleSave(st); recheckFoot(); } }))]; // B-28: сохранять черновик
       }
       if (ch.count >= 2 || ch.groups) { // groups — выбор из нескольких групп (Гильдейский купец: навигатор или язык)
-        const saved = st.mecBgChoiceData[ci] || [];
+        const saved = mecBgChoiceDataValue(st, ci, ch) || [];
         let cnt = saved.length;
         checkers.push(() => cnt >= ch.count);
         return [el('div', { class: 'mech-bg-row' },
@@ -4246,19 +4986,25 @@ function buildBackgroundStep(st, goMech) {
             label: 'Выберите ' + ch.count,
             max: ch.count,
             maxPerGroup: ch.maxPerGroup,
-            groups: ch.groups || [{ label: ch.label, type: ch.type }],
+            groups: ch.groups || [{ ...ch, list: mecBgOptions(st, ch) }],
             initialSelected: saved,
             blocked: bgLocks,
             onClose: updateDetail, // B-21: замки в других полях
             onChange: (n, keys) => { cnt = n; st.mecBgChoiceData[ci] = keys; scheduleSave(st); recheckFoot(); }, // B-28
           }))];
       }
-      const savedVal = st.mecBgChoiceData[ci] || '';
+      const savedVal = mecBgChoiceDataValue(st, ci, ch) || '';
+      const opts = mecBgOptions(st, ch);
+      if (ch.defaultLanguage && opts[0] === ch.defaultLanguage) {
+        return [el('div', { class: 'mech-bg-row' },
+          el('span', { class: 'mech-bg-row-label' }, ch.label),
+          el('span', { class: 'mech-bg-row-value' }, ch.defaultLanguage))];
+      }
       let chosen = !!savedVal;
       checkers.push(() => chosen);
       const selEl = el('select', { class: 'mech-bg-select' },
         el('option', { value: '' }, 'Выберите'),
-        ...bgChoiceOptions(ch.type).map(o => {
+        ...opts.map(o => {
           const why = bgLocks.get(PL.norm(o));
           const opt = el('option', { value: o }, why ? `🔒 ${o} — ${mecLockText(why)}` : o);
           if (why) opt.disabled = true;
@@ -4295,16 +5041,14 @@ function buildBackgroundStep(st, goMech) {
         updateDetail();
       });
       const cur = mecBgFeature(st);
-      const info = cur && !cur.custom ? el('span', { class: 'cls-info-btn' }, 'i') : null;
-      if (info) {
-        const tip = e => showSrcTip(e, { name: `Умение: ${cur.title}`, desc: cur.paras.join(' ') });
-        info.addEventListener('mouseenter', tip);
-        info.addEventListener('mouseleave', hideSrcTip);
-        info.addEventListener('click', e => { e.stopPropagation(); tip(e); setTimeout(hideSrcTip, 6000); });
-      }
       const rows = [el('div', { class: 'mech-bg-row' },
         el('span', { class: 'mech-bg-row-label' }, 'Умение предыстории'),
-        el('span', { class: 'mech-bg-row-value' }, featSel, info))];
+        el('span', { class: 'mech-bg-row-value' }, featSel))];
+      if (cur && !cur.custom) {
+        rows.push(el('div', { class: 'mech-bg-feature-description', 'aria-live': 'polite' },
+          el('h4', {}, cur.title),
+          ...cur.paras.map(paragraph => el('p', {}, paragraph))));
+      }
       if (fsel.custom) {
         const tIn = el('input', { class: 'shop-modal-inp', type: 'text', placeholder: 'Название умения', maxlength: '80' });
         const dIn = el('textarea', { class: 'shop-modal-inp', rows: '3', placeholder: 'Что даёт умение' });
@@ -4339,6 +5083,13 @@ function buildBackgroundStep(st, goMech) {
         el('span', { class: 'mech-bg-row-label' }, 'Навыки'),
         el('span', { class: 'mech-bg-row-value' }, bgObj.skills),
       ) : null,
+      houseRow,
+      bgObj.languages?.length ? el('div', { class: 'mech-bg-row' },
+        el('span', { class: 'mech-bg-row-label' }, 'Языки'),
+        el('span', { class: 'mech-bg-row-value' }, bgObj.languages.join(', '))) : null,
+      bgObj.manualRules ? el('p', { class: 'cls-choice-hint' }, bgObj.manualRules) : null,
+      storyRow,
+      keepsakeRow,
       ((bgObj.tools && bgObj.tools.length) || toolProfSelects.length) ? el('div', { class: 'mech-bg-row' },
         el('span', { class: 'mech-bg-row-label' }, 'Владение инструментами'),
         el('span', { class: 'mech-bg-row-value mech-bg-tool-profs' },
@@ -4360,7 +5111,7 @@ function buildBackgroundStep(st, goMech) {
       st.mecBgFeature = null; // B-22
       // 2026-09-26: инструмент/набор теперь выбирается на этом шаге — при смене предыстории
       // сбрасываем его, чтобы владение от прошлой предыстории не утекло в новую.
-      if (st.mecEquipChoices) for (const t of BG_TOOL_TYPES) delete st.mecEquipChoices[`bgch_${t}`];
+      if (st.mecEquipChoices) for (const t of BG_ITEM_TYPES) delete st.mecEquipChoices[`bgch_${t}`];
       st.mecBgItemCustom = {};
     }
     st.mecBackground = key;
@@ -4372,10 +5123,8 @@ function buildBackgroundStep(st, goMech) {
     updateDetail();
   }
 
-  // PHB is always included; other books only if selected
-  const allBooks = (SOURCEBOOKS['5e'] || []).filter(b =>
-    b.locked || st.mecSources.includes(b.id)
-  );
+  // Show every book with imported 2014 backgrounds, grouped by source.
+  const allBooks = (SOURCEBOOKS['5e'] || []).filter(book => BACKGROUND_DATA[book.id]?.length);
   allBooks.forEach(book => {
     const bgs = (BACKGROUND_DATA[book.id] || []).slice().sort((a, b) => {
       if (a.name === 'Собственная предыстория') return 1;
@@ -4703,7 +5452,8 @@ const signNum  = n => n >= 0 ? `+${n}` : `${n}`;
 const LANG_ALIASES = {}; // написание в race_descriptions.js → название из LANGUAGES (B-14: данные выровнены, алиасы не нужны)
 /** Размер расы из race_descriptions.js (dnd.su): «Маленький» / «Средний» (B-16). */
 function mecRaceSize(st) {
-  return st.mecRace ? (_resolveRaceDesc(st.mecRace.split('::')[1])?.size || null) : null;
+  const desc = mecRaceDescription(st);
+  return desc?.sizes ? (st.mecRaceSize || null) : (desc?.size || null);
 }
 function mecRaceBaseLanguages(raceDesc) {
   if (!raceDesc?.languages) return [];
@@ -4868,16 +5618,16 @@ function mecRaceMissing(st, c) {
   const raceObj = (RACE_DATA[srcId] || []).find(r => r.name === raceName);
   if (raceObj?.sub?.length && !st.mecSubrace) return ['подрасу'];
   if (raceName === 'Человек' && st.mecSubrace === 'Альтернативный' && Object.keys(st.mecVariantHumanAsi || {}).length < 2) out.push('+1 к двум характеристикам');
-  if (raceName === 'Полуэльф' && Object.keys(st.mecHalfElfAsi || {}).length < 2) out.push('+1 к двум характеристикам');
-  const req = mecRequiredRaceSkillCount(raceName, st.mecSubrace);
+  if (srcId === 'PHB' && raceName === 'Полуэльф' && Object.keys(st.mecHalfElfAsi || {}).length < 2) out.push('+1 к двум характеристикам');
+  const req = mecRequiredRaceSkillCount(st);
   const haveSk = (st.mecRaceSkills || []).length;
   if (req > 0 && haveSk < req) out.push(`навыки (${haveSk}/${req})`);
   for (const t of mecMissingRequiredDevices(st)) out.push(`«${t.title}»`);
-  for (const t of mecActiveRaceTraits(raceName, st.mecSubrace)) {
+  for (const t of mecActiveRaceTraits(st)) {
     if (t.choice?.type === 'language' && ((st.mecRaceChoices || {})[t.title] || []).filter(Boolean).length < (t.choice.count || 1)) out.push('язык');
     if (t.choice?.type === 'feat' && ((st.mecRaceChoices || {})[t.title] || []).filter(Boolean).length < (t.choice.count || 1)) out.push('черту'); // B-18
   }
-  out.push(...mecFeatChoicesMissing(st, 'race')); // П10
+  out.push(...editionChoicesMissing(st), ...mecFeatChoicesMissing(st, 'race')); // П10
   return out;
 }
 /** П10: чего не хватает в выборах черт на шаге step ('race' | 'spells'): вид урона «Стихийного адепта» — на «Заклинаниях», если шаг есть. */
@@ -4896,7 +5646,6 @@ function mecFeatChoicesMissing(st, step) {
 function mecBgMissing(st, c) {
   const bg = mecBgObj(st);
   if (!bg) return ['предысторию'];
-  const d = st.mecBgChoiceData || {};
   // B-30: что именно не выбрано — подписью поля (обычными словами), со счётчиком для «выберите N»
   const out = [];
   (bg.choices || []).forEach((ch, ci) => {
@@ -4904,11 +5653,14 @@ function mecBgMissing(st, c) {
     const label = cap1(String(ch.label || '').replace(/:\s*$/, ''));
     if (BG_TOOL_TYPES.includes(ch.type)) { if (!mecBgToolProfValue(st, ci, ch)) out.push(label); return; }
     const need = ch.type === 'pick2of3' ? 2 : (ch.count >= 2 || ch.groups) ? ch.count : 0;
+    const value = mecBgChoiceDataValue(st, ci, ch);
     if (need) {
-      const have = (Array.isArray(d[ci]) ? d[ci] : []).length;
+      const have = Array.isArray(value) ? value.length : 0;
       if (have < need) out.push(`${label} (${have}/${need})`);
-    } else if (!d[ci]) out.push(label);
+    } else if (!value) out.push(label);
   });
+  if (bg.storyChoice && !mecBgStory(st, bg)) out.push(bg.storyChoice.label);
+  if (bg.houses && !Object.hasOwn(bg.houses, st.mecBgChoiceData?.house)) out.push('Дом');
   if (bg.name === 'Собственная предыстория' && !mecBgFeature(st)) out.push('умение предыстории'); // B-22
   return out;
 }
@@ -4925,13 +5677,21 @@ function mecStatsMissing(st) {
   if (race === 'Полуэльф' && Object.keys(st.mecHalfElfAsi || {}).length < 2) out.push('+1 к двум характеристикам');
   for (const id of FM.featAsiMissing(mecFeatIds(st), st.mecFeatAsi || {})) out.push(`+1 от черты «${FM.featById(id)?.name || id}»`); // П9
   const m = st.mecStatMethod || 'pointbuy';
-  const ok = m === 'pointbuy' ? pbSpent(st.mecStats || { str: 8, dex: 8, con: 8, int: 8, wis: 8, cha: 8 }) === PB_POOL
-    : m === 'standard' ? Object.keys(st.mecStdAssign || {}).length === ABILITIES.length
-    : (st.mecRolls || []).length === ABILITIES.length && st.mecRolls.every(r => r !== null) && Object.keys(st.mecRollAssign || {}).length === ABILITIES.length;
-  if (!ok) {
-    if (m === 'pointbuy') out.push(`очки характеристик (${pbSpent(st.mecStats || { str: 8, dex: 8, con: 8, int: 8, wis: 8, cha: 8 })}/${PB_POOL})`);
-    else if (m === 'standard') out.push(`значения характеристик (${Object.keys(st.mecStdAssign || {}).length}/${ABILITIES.length})`);
-    else out.push((st.mecRolls || []).every(r => r !== null) && (st.mecRolls || []).length ? `значения характеристик (${Object.keys(st.mecRollAssign || {}).length}/${ABILITIES.length})` : 'броски характеристик');
+  if (m === 'pointbuy') {
+    const spent = pbSpent(st.mecStats || { str: 8, dex: 8, con: 8, int: 8, wis: 8, cha: 8 });
+    if (spent !== PB_POOL) out.push('очки характеристик (' + spent + '/' + PB_POOL + ')');
+  } else if (m === 'standard') {
+    const assigned = Object.keys(st.mecStdAssign || {}).length;
+    if (assigned !== ABILITIES.length) out.push('значения характеристик (' + assigned + '/' + ABILITIES.length + ')');
+  } else {
+    const { scores, assignments, source } = randomAbilityState(st);
+    const assigned = new Set(ABILITIES.map(({ key }) => assignments[key])
+      .filter(index => Number.isInteger(scores[index]))).size;
+    if (scores.filter(Number.isInteger).length !== ABILITIES.length) {
+      out.push(source === 'manual' ? 'результаты физических бросков' : 'броски характеристик');
+    } else if (assigned !== ABILITIES.length) {
+      out.push('значения характеристик (' + assigned + '/' + ABILITIES.length + ')');
+    }
   }
   return out;
 }
@@ -4972,6 +5732,21 @@ function mecStepMissing(st, id, c = PL.conflicts(buildCharacterGrants(st))) {
  * ТЗ «Озёра» → «Окно конфликтов», страховка (B-19): первый незаполненный шаг мастера по порядку.
  * → { id, label, missing[] } или null. Финал и лендинг не считают механику заполненной, пока он есть.
  */
+function mechanicBlockers(st, includeReview = false) {
+  const conflicts = PL.conflicts(buildCharacterGrants(st));
+  const conflict = mecConflictIncomplete(st);
+  const steps = [];
+  for (const step of MECH_STEPS) {
+    if (step.id === 'final') break;
+    const missing = mecStepMissing(st,step.id,conflicts);
+    if (step.id === conflict?.id) missing.push(...conflict.missing);
+    if (missing.length) steps.push({...step,missing:[...new Set(missing)]});
+    // Later choices depend on the class, race and background picked here.
+    if ((step.id === 'class' && !st.mecClass) || (step.id === 'race' && !st.mecRace) || (step.id === 'background' && !st.mecBackground)) break;
+  }
+  if (includeReview && !steps.length && (st.mecMaxStep || 0) < stepOrd('final')) steps.push({id:'final',label:'Проверить финал',missing:[]});
+  return steps;
+}
 function mecFirstIncomplete(st) {
   const c = PL.conflicts(buildCharacterGrants(st));
   const cf = mecConflictIncomplete(st); // П4: нерешённые совпадения тоже не дают «Заполнено»
@@ -5030,20 +5805,50 @@ function buildPoolPanel(st, step, onChange) {
   return box;
 }
 
-function _resolveRaceDesc(raceName) {
-  return RACE_DESCRIPTIONS[raceName]
+function _resolveRaceDesc(raceName, source, variant) {
+  return expansionRaceEdition(raceName, source, variant) || RACE_DESCRIPTIONS[raceName]
     || RACE_DESCRIPTIONS[RACE_DESC_ALIASES[raceName]]
     || RACE_DESCRIPTIONS[raceName.replace(' (Чистокровный)', '')]
     || RACE_DESCRIPTIONS[raceName.replace(/\s*\([^)]+\)$/, '')];
 }
 
+function mecRaceDescription(st) {
+  const [source, name] = (st.mecRace || '').split('::');
+  return name ? _resolveRaceDesc(name, source, st.mecSubrace) : null;
+}
+
+function editionAsi(st) {
+  const values = st.mecEditionAsi || [];
+  const desc = mecRaceDescription(st);
+  const amounts = desc?.abilityChoice || (st.mecEditionAsiMode === 'three' ? [1, 1, 1] : [2, 1]);
+  const points = {};
+  values.slice(0, amounts.length).forEach((key, index) => {
+    if (ABILITIES.some(ability => ability.key === key) && !desc?.asi?.[key] && !Object.hasOwn(points, key)) {
+      points[key] = amounts[index];
+    }
+  });
+  return points;
+}
+
+function editionChoicesMissing(st) {
+  const edition = mecRaceDescription(st);
+  const out = [];
+  if (edition?.sizes && !edition.sizes.includes(st.mecRaceSize)) out.push('размер');
+  const count = edition?.abilityChoice?.length || (edition?.flexibleAsi ? (st.mecEditionAsiMode === 'three' ? 3 : 2) : 0);
+  if (count && Object.keys(editionAsi(st)).length !== count) out.push('бонусы характеристик');
+  return out;
+}
+
 function mecRacialAsi(st) {
   if (!st.mecRace) return {};
   const raceName = st.mecRace.split('::')[1];
-  const base = { ...(STAT_RACE_ASI[raceName] || _resolveRaceDesc(raceName)?.asi || {}) };
+  const desc = mecRaceDescription(st);
+  const imported = (st.mecRace?.split('::')[0] || 'PHB') !== 'PHB';
+  const base = { ...(imported ? desc?.asi : (STAT_RACE_ASI[raceName] || desc?.asi)) };
+  if (desc?.flexibleAsi || desc?.abilityChoice) Object.assign(base, editionAsi(st));
   if (st.mecSubrace) {
     // Prefer asi from race_descriptions (handles per-race subrace conflicts like Гном/Эльф 'Лесной')
-    const raceDesc = _resolveRaceDesc(raceName);
+    const raceDesc = mecRaceDescription(st);
     const sInfo = raceDesc?.subraces?.find(sd => sd.name === st.mecSubrace);
     const sub = sInfo?.asi || STAT_SUBRACE_ASI[st.mecSubrace] || {};
     for (const [k, v] of Object.entries(sub)) base[k] = (base[k] || 0) + v;
@@ -5053,7 +5858,7 @@ function mecRacialAsi(st) {
     for (const [k, v] of Object.entries(st.mecVariantHumanAsi)) base[k] = (base[k] || 0) + v;
   }
   // Half-Elf: merge player's chosen +1 to two abilities (besides the fixed +2 Харизма above)
-  if (raceName === 'Полуэльф' && st.mecHalfElfAsi) {
+  if (!imported && raceName === 'Полуэльф' && st.mecHalfElfAsi) {
     for (const [k, v] of Object.entries(st.mecHalfElfAsi)) base[k] = (base[k] || 0) + v;
   }
   return base;
@@ -5066,7 +5871,7 @@ function mecFeatIds(st) {
   const raceName = st.mecRace.split('::')[1];
   const ch = st.mecRaceChoices || {};
   const out = [];
-  for (const t of mecActiveRaceTraits(raceName, st.mecSubrace)) {
+  for (const t of mecActiveRaceTraits(st)) {
     if (t.choice?.type !== 'feat') continue;
     for (const n of ch[t.title] || []) { const id = n && featIdByName(n); if (id) out.push(id); }
   }
@@ -5117,8 +5922,8 @@ function mecFeatWarnings(st, { abilities = true } = {}) {
 // 2026-09-26: единый расчёт активного списка расовых черт (общие + выбранной подрасы с
 // учётом replaces / insertAfter / renderLast). Раньше жил только внутри renderTraitsBlock(),
 // из-за чего валидация «Далее» и запись в персонажа не знали, какие черты реально активны.
-function mecActiveRaceTraits(raceName, subraceName) {
-  const raceDesc = raceName ? _resolveRaceDesc(raceName) : null;
+function mecActiveRaceTraits(st, subraceName = st.mecSubrace) {
+  const raceDesc = mecRaceDescription(st);
   if (!raceDesc) return [];
   let subTraits = [];
   if (subraceName) {
@@ -5146,7 +5951,7 @@ function mecActiveRaceTraits(raceName, subraceName) {
 // инструмент дварфа), по которым игрок ещё ничего не выбрал.
 function mecMissingRequiredDevices(st) {
   if (!st.mecRace) return [];
-  const traits = mecActiveRaceTraits(st.mecRace.split('::')[1], st.mecSubrace);
+  const traits = mecActiveRaceTraits(st);
   const picks = st.mecDeviceChoices || {};
   return traits.filter(t => t.required && t.devices?.length &&
     !t.devices.some(d => d.name === picks[t.title]));
@@ -5160,10 +5965,10 @@ function mecRaceRecordChoices(st) {
   const out = { languages: [], cantrips: [], feats: [], tools: [], dragonAncestry: '' };
   if (!st.mecRace) return out;
   const raceName = st.mecRace.split('::')[1];
-  out.languages.push(...mecRaceBaseLanguages(_resolveRaceDesc(raceName)));
+  out.languages.push(...mecRaceBaseLanguages(mecRaceDescription(st)));
   const choices = st.mecRaceChoices || {};
   const devices = st.mecDeviceChoices || {};
-  for (const t of mecActiveRaceTraits(raceName, st.mecSubrace)) {
+  for (const t of mecActiveRaceTraits(st)) {
     if (t.choice) {
       const picks = (choices[t.title] || []).filter(Boolean);
       if (t.choice.type === 'language') out.languages.push(...picks);
@@ -5183,12 +5988,12 @@ function mecRaceRecordChoices(st) {
 // «Обострённые чувства» → Восприятие, Полуорк «Угрожающий вид» → Запугивание).
 function mecRaceGrantedSkills(st) {
   if (!st.mecRace) return [];
-  return mecActiveRaceTraits(st.mecRace.split('::')[1], st.mecSubrace)
+  return mecActiveRaceTraits(st)
     .flatMap(t => t.grantsSkills || []);
 }
 
-function mecRequiredRaceSkillCount(raceName, subraceName) {
-  const raceDesc = _resolveRaceDesc(raceName);
+function mecRequiredRaceSkillCount(st, subraceName = st.mecSubrace) {
+  const raceDesc = mecRaceDescription(st);
   if (!raceDesc) return 0;
   let subTraits = [];
   if (subraceName) {
@@ -5205,6 +6010,36 @@ function mecRequiredRaceSkillCount(raceName, subraceName) {
 // предмет — mecEquipChoices['bgch_<type>'] (+ mecBgItemCustom[type], если игрок поменял
 // предмет вручную; иначе предмет следует за владением).
 const BG_TOOL_TYPES = ['instrument', 'artisan', 'gaming'];
+const BG_ITEM_TYPES = [...BG_TOOL_TYPES, 'tool'];
+
+function mecBgOptions(st, ch) {
+  if (ch.defaultLanguage) {
+    const known = buildCharacterGrants(st, { includeBackground: false }).some(g =>
+      g.pool === 'language' && PL.norm(g.value) === PL.norm(ch.defaultLanguage));
+    return known ? LANGUAGES.filter(value => PL.norm(value) !== PL.norm(ch.defaultLanguage)) : [ch.defaultLanguage];
+  }
+  if (ch.type === 'skill' && ch.list) {
+    const earlier = buildCharacterGrants(st, { includeBackground: false });
+    return PL.widenIfExhausted(ch.list, ALL_SKILL_NAMES(), mecLocks(st, 'skill', [], earlier), ch.count).options;
+  }
+  return ch.list || bgChoiceOptions(ch.type);
+}
+
+function mecBgChoiceDataValue(st, ci, ch) {
+  const saved = st.mecBgChoiceData?.[ci];
+  if (!ch.list && !ch.defaultLanguage) return saved;
+  const options = mecBgOptions(st, ch);
+  if (ch.defaultLanguage && options[0] === ch.defaultLanguage) return ch.defaultLanguage;
+  if (Array.isArray(saved)) {
+    return saved.filter(value => options.includes(value.split('::').slice(1).join('::')));
+  }
+  return options.includes(saved) ? saved : '';
+}
+
+function mecBgStory(st, bg) {
+  const spec = bg.storyChoice;
+  return spec?.options.find(option => option.id === st.mecBgChoiceData?.[spec.key]);
+}
 
 function mecBgObjByName(name) {
   return name ? Object.values(BACKGROUND_DATA).flat().find(b => b.name === name) : null;
@@ -5212,7 +6047,15 @@ function mecBgObjByName(name) {
 function mecBgObj(st) {
   if (!st.mecBackground) return null;
   const [srcId, bgName] = st.mecBackground.split('::');
-  return (BACKGROUND_DATA[srcId] || []).find(b => b.name === bgName) || null;
+  const bg = (BACKGROUND_DATA[srcId] || []).find(b => b.name === bgName) || null;
+  if (!bg?.houses) return bg;
+  const house = st.mecBgChoiceData?.house;
+  const profile = Object.hasOwn(bg.houses, house) ? bg.houses[house] : null;
+  return {
+    ...bg,
+    tools: profile?.tools || [],
+    choices: profile?.choice ? [{ ...profile.choice, count: 1 }] : [],
+  };
 }
 
 // Выбранное владение инструментом для choices[ci] ('' — не выбрано). Черновики до 2026-09-26
@@ -5229,14 +6072,15 @@ function mecBgToolProfValue(st, ci, ch) {
 }
 
 function mecBgItemOptions(ch, profVal) {
-  if (ch.item?.same) return profVal ? [profVal] : bgChoiceOptions(ch.type);
+  if (ch.item?.same && profVal) return [profVal];
   if (ch.item?.list) return ch.item.list;
-  return [...bgChoiceOptions(ch.type), ...(ch.item?.extra || [])];
+  const options = (ch.groups || [ch]).flatMap(group => group.type === 'fixed' ? [group.value] : bgChoiceOptions(group.type));
+  return [...options, ...(ch.item?.extra || [])];
 }
 function mecBgItemValue(st, ch, profVal) {
   const opts  = mecBgItemOptions(ch, profVal);
   const saved = st.mecEquipChoices?.[`bgch_${ch.type}`];
-  if (!ch.item?.same && st.mecBgItemCustom?.[ch.type] && opts.includes(saved)) return saved;
+  if ((!ch.item?.same || !profVal) && st.mecBgItemCustom?.[ch.type] && opts.includes(saved)) return saved;
   if (profVal && opts.includes(profVal)) return profVal;
   return opts[0] || '';
 }
@@ -5246,9 +6090,8 @@ function mecBgItemValue(st, ch, profVal) {
 function mecBgItemChoices(st) {
   const bgObj = mecBgObj(st);
   if (!bgObj) return [];
-  if (bgObj.name === 'Собственная предыстория') {
-    const src = mecBgObjByName(st.mecEquipChoices?.bgch_bg_equipment);
-    return (src?.choices || []).filter(ch => ch.item).map(ch => ({ ch, profVal: '' }));
+  if (bgObj.name === 'Собственная предыстория' || bgObj.equipmentDonor) {
+    return (bgEquipmentDonor(st, bgObj)?.choices || []).filter(ch => ch.item).map(ch => ({ ch, profVal: '' }));
   }
   const out = [];
   (bgObj.choices || []).forEach((ch, ci) => {
@@ -5267,7 +6110,7 @@ function mecSyncBgItems(st) {
   if (!st.mecEquipChoices) st.mecEquipChoices = {};
   const items = mecBgItemChoices(st);
   const keep = new Set(items.map(({ ch }) => ch.type));
-  for (const t of BG_TOOL_TYPES) if (!keep.has(t)) delete st.mecEquipChoices[`bgch_${t}`];
+  for (const t of BG_ITEM_TYPES) if (!keep.has(t)) delete st.mecEquipChoices[`bgch_${t}`];
   for (const { ch, profVal } of items) {
     const v = mecBgItemValue(st, ch, profVal);
     if (v) st.mecEquipChoices[`bgch_${ch.type}`] = v;
@@ -5308,7 +6151,7 @@ function mecBgProfs(st) {
       if (v) tools.push(v);
       return;
     }
-    const data = st.mecBgChoiceData?.[ci];
+    const data = mecBgChoiceDataValue(st, ci, ch);
     if (Array.isArray(data)) {
       data.forEach(key => {
         const [type, ...rest] = key.split('::');
@@ -5342,7 +6185,7 @@ function mecBgChoiceValues(st) {
       out.push({ ci, pool, value, label });
     };
     if (BG_TOOL_TYPES.includes(ch.type)) { add('tool', mecBgToolProfValue(st, ci, ch)); return; }
-    const data = st.mecBgChoiceData?.[ci];
+    const data = mecBgChoiceDataValue(st, ci, ch);
     if (Array.isArray(data)) data.forEach(key => { const [type, ...rest] = key.split('::'); add(type, rest.join('::')); });
     else if (typeof data === 'string' && data) add(ch.type, data);
   });
@@ -5383,14 +6226,20 @@ function mecClsData(st) {
   return clsObj ? (STAT_CLASSES[clsObj.name] || null) : null;
 }
 
+function randomAbilityState(st) {
+  // Drafts from before the source selector store the four dice per roll.
+  const source = st.mecRollSource || (st.mecRolls?.some(Boolean) ? 'dice' : null);
+  const scores = source === 'manual' ? st.mecManualScores || [] : (st.mecRolls || []).map(dice =>
+    dice ? [...dice].sort((a, b) => b - a).slice(0, 3).reduce((sum, die) => sum + die, 0) : null);
+  const assignments = source === 'manual' ? st.mecManualAssign : st.mecRollAssign;
+  return { source, scores, assignments: assignments || {} };
+}
+
 function effectiveBase(st, key) {
   if (!st.mecStatMethod || st.mecStatMethod === 'pointbuy') return (st.mecStats || {})[key] ?? 8;
   if (st.mecStatMethod === 'standard') return (st.mecStdAssign || {})[key] ?? null;
-  // random
-  const idx = (st.mecRollAssign || {})[key];
-  const roll = idx !== undefined ? (st.mecRolls || [])[idx] : null;
-  if (!roll) return null;
-  return [...roll].sort((a, b) => b - a).slice(0, 3).reduce((s, v) => s + v, 0);
+  const { scores, assignments } = randomAbilityState(st);
+  return scores[assignments[key]] ?? null;
 }
 
 // ─── Stats step ───────────────────────────────────────────────────────────────
@@ -5402,6 +6251,8 @@ function buildStatsStep(st, goMech) {
   if (!st.mecStdAssign)       st.mecStdAssign       = {};
   if (!st.mecRolls || !st.mecRolls.length) st.mecRolls = Array(6).fill(null);
   if (!st.mecRollAssign)      st.mecRollAssign      = {};
+  if (!st.mecManualScores)    st.mecManualScores    = Array(6).fill(null);
+  if (!st.mecManualAssign)    st.mecManualAssign    = {};
   if (!st.mecVariantHumanAsi) st.mecVariantHumanAsi = {};
   if (!st.mecHalfElfAsi)      st.mecHalfElfAsi      = {};
 
@@ -5419,24 +6270,11 @@ function buildStatsStep(st, goMech) {
   const statsReasonEl = el('span', { class: 'cls-foot-reason', hidden: true }); // B-30
   const footEl  = el('div', { class: 'mech-foot' }, statsReasonEl, footBtn);
 
-  const _isVariantHuman = () =>
-    !!st.mecRace && st.mecRace.split('::')[1] === 'Человек' && st.mecSubrace === 'Альтернативный';
-  const _isHalfElf = () =>
-    !!st.mecRace && st.mecRace.split('::')[1] === 'Полуэльф';
-
-  function allAssigned() {
-    if (_isVariantHuman() && Object.keys(st.mecVariantHumanAsi || {}).length < 2) return false;
-    if (_isHalfElf() && Object.keys(st.mecHalfElfAsi || {}).length < 2) return false;
-    if (FM.featAsiMissing(mecFeatIds(st), st.mecFeatAsi || {}).length) return false; // П9
-    const m = st.mecStatMethod;
-    if (m === 'pointbuy') return pbSpent(st.mecStats) === PB_POOL;
-    if (m === 'standard') return Object.keys(st.mecStdAssign).length === ABILITIES.length;
-    return st.mecRolls.every(r => r !== null) && Object.keys(st.mecRollAssign).length === ABILITIES.length;
-  }
+  const valuesEl = el('div', { class: 'stat-values' });
 
   function switchMethod(id) { st.mecStatMethod = id; scheduleSave(st); refresh(); }
 
-  const METHOD_HELP = `Распределение по очкам\n27 очков в диапазоне 8–15. Самый сбалансированный метод — полный контроль над каждой характеристикой.\n\nСтандартный массив\n[15, 14, 13, 12, 10, 8] — проверенный набор, быстрый старт без броска кубиков.\n\nСлучайная генерация\n4d6, отброс минимума — случайный результат, иногда удача, иногда нет.`;
+  const METHOD_HELP = `Распределение по очкам\n27 очков в диапазоне 8–15. Самый сбалансированный метод — полный контроль над каждой характеристикой.\n\nСтандартный массив\n[15, 14, 13, 12, 10, 8] — проверенный набор, быстрый старт без броска кубиков.\n\nБросками кубов\n4d6, отброс минимума — случайный результат, иногда удача, иногда нет.`;
 
   // ── Single method row: selector + help + inline content ──
 
@@ -5444,7 +6282,7 @@ function buildStatsStep(st, goMech) {
     const selEl = el('select', { class: 'stat-method-sel' },
       el('option', { value: 'pointbuy' }, 'Распределение по очкам'),
       el('option', { value: 'standard' }, 'Стандартный массив'),
-      el('option', { value: 'random'   }, 'Случайная генерация'),
+      el('option', { value: 'random'   }, 'Бросками кубов'),
     );
     selEl.value = st.mecStatMethod;
     selEl.addEventListener('change', () => switchMethod(selEl.value));
@@ -5476,31 +6314,54 @@ function buildStatsStep(st, goMech) {
         ...STD_ARRAY.map(v => el('span', { class: `stat-std-chip${usedVals.has(v) ? ' is-used' : ''}` }, String(v))),
       );
     } else {
-      inlineContent = el('div', { class: 'stat-rnd-blocks' },
-        ...st.mecRolls.map((r, i) => {
-          if (!r) {
-            return el('button', {
-              class: 'stat-rnd-roll-btn',
-              onClick: () => {
-                st.mecRolls[i] = Array.from({ length: 4 }, () => Math.floor(Math.random() * 6) + 1);
-                scheduleSave(st); refresh();
-              },
-            }, '🎲');
-          }
-          const sorted = [...r].sort((a, b) => b - a);
-          const total  = sorted[0] + sorted[1] + sorted[2];
-          const chip = el('span', { class: 'stat-std-chip stat-rnd-val' }, String(total));
-          chip.addEventListener('mouseenter', e => showSrcTip(e, {
-            name: 'На 4d6 выпало:',
-            desc: sorted.join('  '),
-          }));
-          chip.addEventListener('mouseleave', hideSrcTip);
-          return chip;
-        }),
-      );
+      inlineContent = buildRandomInput();
     }
 
     return el('div', { class: 'stat-method-row' }, selEl, helpBtn, inlineContent);
+  }
+
+  function buildRandomInput() {
+    const { source, scores } = randomAbilityState(st);
+    const sources = el('div', { class: 'stat-roll-sources' },
+      ...[['dice', 'Бросить в игре'], ['manual', 'Ввести результаты физических бросков']].map(([value, name]) =>
+        el('button', { type: 'button', class: 'btn btn-sm ' + (source === value ? 'btn-primary' : 'btn-ghost'),
+          'aria-pressed': String(source === value), onClick: () => {
+            if (source === value) return;
+            st.mecRollSource = value;
+            scheduleSave(st);
+            refresh();
+          },
+        }, name)));
+    if (!source) return el('div', { class: 'stat-roll-source' }, sources);
+    if (source === 'manual') {
+      return el('div', { class: 'stat-roll-source' }, sources,
+        el('p', { class: 'stat-roll-hint' }, 'Введите шесть сумм от 3 до 18. Для каждого броска 4к6 сложите три наибольших значения.'),
+        el('div', { class: 'stat-rnd-blocks' }, ...st.mecManualScores.map((score, index) => {
+          const input = el('input', { type: 'number', min: '3', max: '18', step: '1', inputmode: 'numeric',
+            class: 'stat-manual-score', 'aria-label': 'Результат броска ' + (index + 1) });
+          input.value = score ?? '';
+          input.addEventListener('input', () => {
+            const total = input.valueAsNumber;
+            st.mecManualScores[index] = Number.isInteger(total) && total >= 3 && total <= 18 ? total : null;
+            input.setAttribute('aria-invalid', String(input.validity.badInput || (input.value !== '' && !input.validity.valid)));
+            scheduleSave(st);
+            refreshValues();
+          });
+          return input;
+        })));
+    }
+    return el('div', { class: 'stat-roll-source' }, sources,
+      el('div', { class: 'stat-rnd-blocks' }, ...st.mecRolls.map((dice, index) => {
+        if (!dice) return el('button', { type: 'button', class: 'stat-rnd-roll-btn',
+          'aria-label': 'Бросить 4к6, результат ' + (index + 1), onClick: () => {
+            st.mecRolls[index] = Array.from({ length: 4 }, () => Math.floor(Math.random() * 6) + 1);
+            scheduleSave(st);
+            refresh();
+          },
+        }, '🎲');
+        return el('span', { class: 'stat-std-chip stat-rnd-val', title: 'На 4к6 выпало: ' + dice.join(', ') },
+          String(scores[index]));
+      })));
   }
 
   // ── Ability block (method-aware) ──
@@ -5540,44 +6401,42 @@ function buildStatsStep(st, goMech) {
         el('div', { class: 'ab-stepper' }, btnDec, el('span', { class: 'ab-base-val' }, base), btnInc),
         costSpan,
       );
-    } else if (method === 'standard') {
-      const takenVals = Object.entries(st.mecStdAssign).filter(([k]) => k !== key).map(([, v]) => v);
-      const sel = el('select', { class: 'stat-assign-sel' },
+    } else {
+      const standard = method === 'standard';
+      const { scores, assignments } = standard
+        ? { scores: STD_ARRAY, assignments: st.mecStdAssign }
+        : randomAbilityState(st);
+      const taken = new Map(ABILITIES.filter(ability => ability.key !== key && assignments[ability.key] != null)
+        .map(ability => [Number(assignments[ability.key]), ability.label]));
+      const results = scores.flatMap((score, index) => Number.isInteger(score)
+        ? [{ score, value: standard ? score : index }] : []).sort((a, b) => b.score - a.score);
+      const styledOptions = CSS.supports('appearance', 'base-select') && CSS.supports('selector(select::picker(select))');
+      const sel = el('select', { class: 'stat-assign-sel', 'aria-label': label, 'data-stat': key },
         el('option', { value: '' }, '—'),
-        ...STD_ARRAY.map(v => {
-          const attrs = { value: String(v) };
-          if (takenVals.includes(v)) attrs.disabled = 'true';
-          return el('option', attrs, String(v));
-        }),
-      );
-      sel.value = base !== null ? String(base) : '';
+        ...results.map(({ score, value }) => {
+          const option = el('option', { value: String(value) }, String(score));
+          const assignedTo = taken.get(value);
+          if (assignedTo) {
+            option.disabled = true;
+            if (styledOptions) {
+              option.replaceChildren(el('span', { class: 'stat-roll-taken' }, String(score)), ' — ' + assignedTo);
+            } else {
+              option.textContent = String(score).replace(/\d/g, '$&\u0336') + ' — ' + assignedTo;
+            }
+            option.setAttribute('aria-label', score + ', занято: ' + assignedTo);
+          }
+          return option;
+        }));
+      sel.value = base === null ? '' : String(assignments[key]);
       sel.addEventListener('change', () => {
-        if (sel.value) st.mecStdAssign[key] = parseInt(sel.value);
-        else delete st.mecStdAssign[key];
-        scheduleSave(st); refresh();
+        if (sel.value !== '' && !taken.has(Number(sel.value))) assignments[key] = Number(sel.value);
+        else if (sel.value === '') delete assignments[key];
+        scheduleSave(st);
+        refreshValues();
+        valuesEl.querySelector('[data-stat="' + key + '"]')?.focus({ preventScroll: true });
       });
-      controlEl = el('div', { class: `ab-control ab-control-std${hasVal ? ' is-assigned' : ''}` }, sel);
-    } else { // random
-      const usedIdx = Object.entries(st.mecRollAssign).filter(([k]) => k !== key).map(([, i]) => Number(i));
-      const sel = el('select', { class: 'stat-assign-sel' },
-        el('option', { value: '' }, '—'),
-        ...st.mecRolls.flatMap((r, i) => {
-          if (!r) return [];
-          const sorted = [...r].sort((a, b) => b - a);
-          const tot  = sorted[0] + sorted[1] + sorted[2];
-          const attrs = { value: String(i) };
-          if (usedIdx.includes(i)) attrs.disabled = 'true';
-          return [el('option', attrs, String(tot))];
-        }),
-      );
-      const assignedIdx = st.mecRollAssign[key];
-      sel.value = assignedIdx !== undefined ? String(assignedIdx) : '';
-      sel.addEventListener('change', () => {
-        if (sel.value !== '') st.mecRollAssign[key] = parseInt(sel.value);
-        else delete st.mecRollAssign[key];
-        scheduleSave(st); refresh();
-      });
-      controlEl = el('div', { class: `ab-control ab-control-rnd${hasVal ? ' is-assigned' : ''}` }, sel);
+      const variant = standard ? ' ab-control-std' : ' ab-control-rnd';
+      controlEl = el('div', { class: 'ab-control' + variant + (hasVal ? ' is-assigned' : '') }, sel);
     }
 
     const statRow = el('div', { class: 'ab-stat-row' },
@@ -5667,18 +6526,21 @@ function buildStatsStep(st, goMech) {
       ...warns.map(w => el('p', { class: 'feat-req-warn', role: 'alert' }, '⚠️ ' + w)));
   }
 
-  function refresh() {
-    st.mecStatsOk = allAssigned();
-    { const miss = st.mecStatsOk ? [] : mecStatsMissing(st);
-      statsReasonEl.textContent = miss.length ? cap1(mecLeftText(miss)) : ''; statsReasonEl.hidden = !miss.length; }
-    bodyEl.innerHTML = '';
-    bodyEl.append(...[ // native append превращает null в текст «null» — фильтруем (как B-29)
-      buildMethodRow(),
+  function refreshValues() {
+    const missing = mecStatsMissing(st);
+    st.mecStatsOk = missing.length === 0;
+    statsReasonEl.textContent = missing.length ? cap1(mecLeftText(missing)) : '';
+    statsReasonEl.hidden = !missing.length;
+    valuesEl.replaceChildren(...[
       buildFeatAsiBlock(),
       el('div', { class: 'mech-stats-grid' }, ...ABILITIES.map(buildAbBlock)),
-      footEl,
     ].filter(Boolean));
     footBtn.disabled = !st.mecStatsOk;
+  }
+
+  function refresh() {
+    bodyEl.replaceChildren(buildMethodRow(), valuesEl, footEl);
+    refreshValues();
   }
 
   refresh();
@@ -5839,11 +6701,19 @@ function eqStats(st) {
 const eqProfs = st => EQ.equipProfs(buildCharacterGrants(st));
 
 /** Чьё снаряжение даёт предыстория: она сама или (для «Собственной») выбранная на шаге «Снаряжение». */
+function bgEquipmentDonor(st, bg) {
+  const donor = mecBgObjByName(st.mecEquipChoices?.bgch_bg_equipment);
+  if (bg.equipmentDonor && (donor?.source !== bg.source || donor.equipmentDonor)) return null;
+  return donor;
+}
+
 function eqBgSource(st) {
   const bg = mecBgObj(st);
   if (!bg) return null;
-  if (bg.name === 'Собственная предыстория') return mecBgObjByName(st.mecEquipChoices?.bgch_bg_equipment) || null;
-  return bg;
+  if (bg.name === 'Собственная предыстория') return bgEquipmentDonor(st, bg);
+  if (!bg.equipmentDonor) return bg;
+  const donor = bgEquipmentDonor(st, bg);
+  return donor ? { ...bg, items: [...bg.items, ...donor.items], gold: donor.gold, coins: donor.coins } : bg;
 }
 
 /** Предметы предыстории: строки dnd.su (со ссылкой на каталог, где dnd.su называет предмет таблицы PHB) + инструменты-предметы. */
@@ -5861,16 +6731,29 @@ const BG_EQUIP_TEXT_CHOICES = {
 function eqBackgroundItems(st) {
   const src = eqBgSource(st);
   if (!src) return [];
-  const out = (BG_EQUIP[src.name] || []).map(text => {
-    if (BG_EQUIP_TEXT_CHOICES[text]) { // B-39 В
-      const v = st.mecEquipChoices?.[`bgtext:${text}`];
-      if (!v || !BG_EQUIP_TEXT_CHOICES[text].includes(v)) return { id: null, name: text, qty: 1, source: 'background', text, textChoice: text, unresolved: true };
-      const vid = EQ.BG_ITEM_REFS[v] || EQ.itemByName(v)?.id;
-      return vid ? { id: vid, qty: 1, source: 'background', text: v, textChoice: text } : { id: null, name: v, qty: 1, source: 'background', text: v, textChoice: text };
-    }
-    const id = EQ.BG_ITEM_REFS[text];
-    return id ? { id, qty: 1, source: 'background', text } : { id: null, name: text, qty: 1, source: 'background', text };
+  const makeItem = ({ name, id = null, qty = 1, costGp, displayOnly }) => ({
+    id, name, qty, source: 'background', text: name,
+    ...(costGp == null ? {} : { custom: { costGp } }),
+    ...(displayOnly ? { displayOnly: true } : {}),
   });
+  const choiceItem = (label, options) => {
+    const selected = options.find(option => option.name === st.mecEquipChoices?.[`bgtext:${label}`]);
+    return {
+      ...makeItem(selected || { name: label }),
+      textChoice: label,
+      textOptions: options,
+      unresolved: !selected,
+    };
+  };
+  const out = (BG_EQUIP[src.name] || []).map(text => {
+    const options = BG_EQUIP_TEXT_CHOICES[text];
+    if (options) return choiceItem(text, options.map(name => ({ name, id: EQ.BG_ITEM_REFS[name] || EQ.itemByName(name)?.id })));
+    return makeItem({ name: text, id: EQ.BG_ITEM_REFS[text] });
+  });
+  const keepsake = src.name === mecBgObj(st)?.name ? st.mecBgChoiceData?.keepsake?.trim() : '';
+  for (const item of src.items || []) {
+    out.push(item.options ? choiceItem(item.name, item.options) : makeItem(item.keepsake && keepsake ? { ...item, name: keepsake } : item));
+  }
   mecSyncBgItems(st);
   for (const { ch, profVal } of mecBgItemChoices(st)) {
     const v = mecBgItemValue(st, ch, profVal);
@@ -5881,7 +6764,7 @@ function eqBackgroundItems(st) {
   }
   return out;
 }
-const eqBgGold = st => { const src = eqBgSource(st); return src ? (BG_GOLD[src.name] ?? 0) : 0; };
+const eqBgGold = st => { const src = eqBgSource(st); return src ? (src.gold ?? BG_GOLD[src.name] ?? 0) : 0; };
 
 function eqSpent(st) {
   return Math.round(eqState(st).cart.reduce((a, e) => a + EQ.entryUnitCost(e) * (e.qty || 1), 0) * 100) / 100;
@@ -5912,7 +6795,7 @@ function eqInventory(st, profs = eqProfs(st), stats = eqStats(st)) {
   const items = q.mode === 'purchase'
     ? q.cart.map(({ legacy: _l, ...e }) => ({ ...e, source: 'purchase' }))
     : [...EQ.classItems(st.mecClass, q.classChoices).map(e => ({ ...e, source: 'class' })),
-       ...eqBackgroundItems(st).map(({ text: _t, fromChoice: _f, textChoice: _c, unresolved: _u, ...e }) => e)];
+       ...eqBackgroundItems(st).filter(e => !e.displayOnly).map(({ text: _t, fromChoice: _f, textChoice: _c, textOptions: _o, unresolved: _u, ...e }) => e)];
   EQ.autoEquip(items, profs, stats);
   // B-35: доспех и щит надеваются сами, только если КД становится выше, чем без них (ЗбД Варвара/Монаха,
   // «Драконья устойчивость»); при равном КД — не надевать
@@ -5945,7 +6828,7 @@ function eqInventory(st, profs = eqProfs(st), stats = eqStats(st)) {
 function eqCoins(st) {
   const q = eqState(st);
   if (q.mode === 'purchase') return EQ.gpToCoins(Math.max(0, eqGoldLeft(st)));
-  return { gp: eqBgGold(st), sp: 0, cp: 0 };
+  return { ...EQ.gpToCoins(eqBgGold(st)), ...eqBgSource(st)?.coins };
 }
 
 /** Можно ли идти дальше: { ok, reason }. */
@@ -5955,14 +6838,16 @@ function eqStepStatus(st, inv, profs, stats) {
   if (q.mode === 'standard') {
     if (!EQ.classChoicesComplete(st.mecClass, q.classChoices, profs)) return { ok: false, reason: 'Выберите все варианты снаряжения класса' };
     if (mecBgObj(st)?.name === 'Собственная предыстория' && !eqBgSource(st)) return { ok: false, reason: 'Выберите снаряжение предыстории' };
+    const bg = mecBgObj(st);
+    if (bg?.equipmentDonor && !bgEquipmentDonor(st, bg)) return { ok: false, reason: 'Выберите гильдию прикрытия' };
     if (eqBackgroundItems(st).some(e => e.unresolved)) return { ok: false, reason: 'Выберите снаряжение предыстории' }; // B-39 В
   } else if (!q.gold) return { ok: false, reason: 'Бросьте кости стартового золота' };
   // B-12 (решение заказчика): в «Закупе» Волшебник покупает Книгу заклинаний сам — предупреждаем, «Далее» не блокируем
   const bookWarn = q.mode === 'purchase' && st.mecClass === 'wizard' && !q.cart.some(e => !e.custom && e.id === 'spellbook')
     ? '⚠️ Волшебнику нужна Книга заклинаний — купите её в «Закупе».' : '';
   if (q.encumbrance) {
-    const w = EQ.totalWeight(inv), cap = EQ.carryCapacity(stats.str);
-    if (w > cap) return { ok: false, reason: `Перегруз: ${EQ.fmtWeight(w)} из ${cap} фнт. (Сила × 15)` };
+    const w = EQ.totalWeight(inv), cap = EQ.carryCapacity(stats.str, raceIdByName(st.mecRace?.split('::')[1]));
+    if (w > cap) return { ok: false, reason: `Перегруз: ${EQ.fmtWeight(w)} из ${cap} фнт.` };
   }
   return { ok: true, reason: bookWarn };
 }
@@ -5973,7 +6858,12 @@ function eqRecord(st) {
   const items = eqInventory(st).map(e => {
     const o = { id: e.id || null, qty: e.qty || 1, source: e.source };
     if (!e.id || e.custom) o.name = EQ.entryName(e);
-    if (e.custom) o.custom = { costGp: +e.custom.costGp || 0, weightLb: +e.custom.weightLb || 0, ...(e.custom.costText ? { costText: e.custom.costText } : {}) };
+    if (e.custom) o.custom = {
+      costGp: +e.custom.costGp || 0,
+      weightLb: +e.custom.weightLb || 0,
+      ...(e.custom.costText ? { costText: e.custom.costText } : {}),
+      ...(INVENTORY_TYPES.some(([type]) => type === e.custom.category) ? { category: e.custom.category } : {}),
+    };
     const cat = EQ.itemById(e.id)?.category;
     if (!e.custom && (cat === 'armor' || cat === 'shield')) o.equipped = !!e.equipped;
     return o;
@@ -6049,7 +6939,7 @@ function buildEquipStep(st, goMech) {
   const clsName = CLASS_DATA.find(c => c.id === st.mecClass)?.name ?? null;
   const profs = eqProfs(st);
   const stats = eqStats(st);
-  const cap = EQ.carryCapacity(stats.str);
+  const cap = EQ.carryCapacity(stats.str, raceIdByName(st.mecRace?.split('::')[1]));
   const rules = makeRulePanel();
   const save = () => scheduleSave(st);
 
@@ -6060,6 +6950,7 @@ function buildEquipStep(st, goMech) {
   const openCats = new Set();   // раскрытые категории каталога
 
   const bodyEl = el('div', { class: 'eq-body' });
+  const layout = el('div', { class: 'eq-layout' }, el('div', { class: 'eq-main' }, bodyEl));
   const footSum = el('span', { class: 'eq-foot-sum' });
   const footReason = el('span', { class: 'eq-foot-reason' });
   const nextBtn = el('button', { class: 'cnew-save-btn', onClick: () => { if (!nextBtn.disabled) goMech('final'); } }, 'Далее → Финал');
@@ -6116,21 +7007,28 @@ function buildEquipStep(st, goMech) {
       rules.infoBtn(() => groupRuleNodes(pk.group), pk.label));
   }
 
-  function optionBody(opt, si) {
+  function optionBody(opt, si, { fixedOnly = false, choicesOnly = false } = {}) {
     const wrap = el('div', { class: 'eq-opt-body' });
     const ch = q.classChoices[si] || { option: 0, picks: [] };
     let pi = 0;
     for (const part of opt.parts) {
-      if (part.id) { wrap.append(itemRow(EQ.itemById(part.id), { qty: part.qty })); continue; }
+      if (part.id) {
+        if (!choicesOnly) wrap.append(itemRow(EQ.itemById(part.id), { qty: part.qty }));
+        continue;
+      }
+      if (fixedOnly) continue;
       for (let k = 0; k < (part.n || 1); k++) {
         const idx = pi++;
         const pk = { group: part.pick, except: part.except || [], label: EQ.PICK_GROUPS[part.pick].label };
         const val = ch.picks?.[idx] || null;
-        wrap.append(pickSelect(pk, val, id => {
-          const c = q.classChoices[si] || (q.classChoices[si] = { option: 0, picks: [] });
-          c.picks = [...(c.picks || [])]; c.picks[idx] = id;
-          delete q.legacyNote; save(); renderBody();
-        }));
+        wrap.append(el('div', { class: 'eq-starting-pick' },
+          el('div', { class: 'eq-starting-label' }, pk.label),
+          pickSelect(pk, val, id => {
+            const c = q.classChoices[si] || (q.classChoices[si] = { option: 0, picks: [] });
+            c.picks = [...(c.picks || [])];
+            c.picks[idx] = id;
+            delete q.legacyNote; save(); renderBody();
+          })));
         if (val) wrap.append(itemRow(EQ.itemById(val)));
       }
     }
@@ -6139,10 +7037,6 @@ function buildEquipStep(st, goMech) {
 
   function slotEl(slot, si) {
     const box = el('div', { class: 'eq-slot' });
-    if (!slot.choice) {
-      box.append(el('div', { class: 'eq-slot-text' }, slot.text), optionBody(slot.options[0], si));
-      return box;
-    }
     const cur = q.classChoices[si]?.option;
     slot.options.forEach((opt, oi) => {
       const allowed = EQ.optionAllowed(opt, profs);
@@ -6164,8 +7058,9 @@ function buildEquipStep(st, goMech) {
         el('span', { class: 'eq-opt-text' }, opt.text),
         allowed ? null : el('span', { class: 'eq-badge is-noprof' }, '🔒 нет владения'),
       ));
-      if (sel && allowed) box.append(optionBody(opt, si));
     });
+    const selected = slot.options[cur];
+    if (selected && EQ.optionAllowed(selected, profs)) box.append(optionBody(selected, si));
     return box;
   }
 
@@ -6179,7 +7074,23 @@ function buildEquipStep(st, goMech) {
     if (q.legacyNote && !Object.keys(q.classChoices).length) clsSec.append(el('p', { class: 'eq-legacy-note' }, '⚠️ ' + q.legacyNote));
     const slots = EQ.classSlots(st.mecClass);
     if (!slots.length) clsSec.append(el('p', { class: 'equip-empty' }, 'Выберите класс'));
-    slots.forEach((slot, si) => clsSec.append(slotEl(slot, si)));
+    const choiceRows = [], fixedRows = [];
+    slots.forEach((slot, si) => {
+      if (slot.choice) {
+        choiceRows.push(slotEl(slot, si));
+        return;
+      }
+      const option = slot.options[0];
+      const choices = optionBody(option, si, { choicesOnly: true });
+      const fixed = optionBody(option, si, { fixedOnly: true });
+      if (choices.childElementCount) choiceRows.push(choices);
+      if (fixed.childElementCount) fixedRows.push(fixed);
+      if (!choices.childElementCount && !fixed.childElementCount) fixedRows.push(textRow(slot.text));
+    });
+    if (choiceRows.length) clsSec.append(el('div', { class: 'eq-starting-group' },
+      el('h4', { class: 'eq-starting-label' }, 'Выбор снаряжения'), ...choiceRows));
+    if (fixedRows.length) clsSec.append(el('div', { class: 'eq-starting-group' },
+      el('h4', { class: 'eq-starting-label' }, 'Гарантированное снаряжение'), ...fixedRows));
 
     const bg = mecBgObj(st);
     const bgSec = el('section', { class: 'equip-section' },
@@ -6189,8 +7100,10 @@ function buildEquipStep(st, goMech) {
     );
     if (!bg) bgSec.append(el('p', { class: 'equip-empty' }, 'Выберите предысторию'));
     else {
-      if (bg.name === 'Собственная предыстория') {
-        const opts = bgChoiceOptions('bg_equipment');
+      if (bg.name === 'Собственная предыстория' || bg.equipmentDonor) {
+        const opts = bg.equipmentDonor
+          ? BACKGROUND_DATA[bg.source].filter(entry => !entry.equipmentDonor).map(entry => entry.name)
+          : bgChoiceOptions('bg_equipment');
         const sel = el('select', { class: 'equip-choice-sel', 'aria-label': 'Снаряжение предыстории' },
           el('option', { value: '' }, '— выберите предысторию —'), ...opts.map(o => el('option', { value: o }, o)));
         sel.value = st.mecEquipChoices?.bgch_bg_equipment || '';
@@ -6199,7 +7112,7 @@ function buildEquipStep(st, goMech) {
           if (sel.value) st.mecEquipChoices.bgch_bg_equipment = sel.value; else delete st.mecEquipChoices.bgch_bg_equipment;
           save(); renderBody();
         });
-        bgSec.append(el('label', { class: 'eq-donor' }, el('span', { class: 'eq-donor-lbl' }, 'Снаряжение какой предыстории взять:'),
+        bgSec.append(el('label', { class: 'eq-donor' }, el('span', { class: 'eq-donor-lbl' }, bg.equipmentDonor ? 'Гильдия прикрытия' : 'Снаряжение какой предыстории взять'),
           el('span', { class: 'equip-choice-wrap' }, sel, el('span', { class: 'equip-choice-arrow' }, '▾'))));
       }
       const src = eqBgSource(st);
@@ -6211,7 +7124,7 @@ function buildEquipStep(st, goMech) {
           if (e.textChoice) { // B-39 В: «А или Б» в снаряжении предыстории — выбор
             const key = `bgtext:${e.textChoice}`;
             const sel = el('select', { class: 'equip-choice-sel', 'aria-label': e.textChoice },
-              el('option', { value: '' }, '— выберите —'), ...BG_EQUIP_TEXT_CHOICES[e.textChoice].map(o => el('option', { value: o }, o)));
+              el('option', { value: '' }, '— выберите —'), ...e.textOptions.map(({ name }) => el('option', { value: name }, name)));
             sel.value = st.mecEquipChoices?.[key] || '';
             sel.addEventListener('change', () => {
               if (!st.mecEquipChoices) st.mecEquipChoices = {};
@@ -6224,10 +7137,10 @@ function buildEquipStep(st, goMech) {
             if (e.unresolved) continue;
           }
           const it = EQ.itemById(e.id);
-          bgSec.append(it ? itemRow(it, { label: e.fromChoice ? null : e.text }) : textRow(e.text));
+          bgSec.append(it ? itemRow(it, { qty: e.qty, label: e.fromChoice ? null : e.text }) : textRow(e.text + (e.qty > 1 ? ' × ' + e.qty : '')));
         }
         for (const node of choiceEls.values()) bgSec.append(node);
-        bgSec.append(el('div', { class: 'eq-coins' }, el('span', { class: 'eq-coins-lbl' }, 'Монеты'), el('span', { class: 'eq-coins-val' }, `${eqBgGold(st)} зм`)));
+        bgSec.append(el('div', { class: 'eq-coins' }, el('span', { class: 'eq-coins-lbl' }, 'Монеты'), el('span', { class: 'eq-coins-val' }, `${EQ.fmtCoins(eqCoins(st))}`)));
       }
     }
     const inv = eqInventory(st, profs, stats);
@@ -6483,13 +7396,17 @@ function buildEquipStep(st, goMech) {
     const costInp = el('input', { class: 'shop-modal-cost-inp', type: 'number', placeholder: 'Цена', min: '0', step: '1', inputmode: 'decimal' });
     const coinSel = el('select', { class: 'shop-modal-coin' }, ...Object.keys(COIN_TO_GP).map(c => el('option', { value: c }, c)));
     const wtInp = el('input', { class: 'shop-modal-inp', type: 'number', placeholder: 'Вес (фнт.)', min: '0', step: '0.1', inputmode: 'decimal' });
+    const category = el('select', { class: 'shop-modal-coin', 'aria-label': 'Тип предмета' },
+      ...INVENTORY_TYPES.map(([type, label]) => el('option', { value: type }, label)));
+    category.value = 'gear';
     const err = el('p', { class: 'eq-modal-err' });
     const close = () => overlay.remove();
     const overlay = el('div', { class: 'shop-modal-bg' },
       el('div', { class: 'shop-modal' },
         el('h3', { class: 'shop-modal-title' }, 'Свой предмет'),
         el('p', { class: 'eq-hint' }, 'Для предметов Мастера. На КД, атаки и владения не влияет.'),
-        nameInp, el('div', { class: 'shop-modal-cost-row' }, costInp, coinSel), wtInp, err,
+        nameInp, el('label', { class: 'shop-modal-field' }, 'Тип предмета', category),
+        el('div', { class: 'shop-modal-cost-row' }, costInp, coinSel), wtInp, err,
         el('div', { class: 'shop-modal-btns' },
           el('button', { class: 'shop-modal-cancel', type: 'button', onClick: close }, 'Отмена'),
           el('button', { class: 'shop-modal-save', type: 'button', onClick: () => {
@@ -6501,7 +7418,7 @@ function buildEquipStep(st, goMech) {
             if (!Number.isFinite(wt) || wt < 0) { err.textContent = 'Вес не может быть отрицательным'; wtInp.focus(); return; }
             const costGp = Math.round(amount * COIN_TO_GP[coinSel.value] * 100) / 100;
             if (costGp > eqGoldLeft(st) + 1e-9) { err.textContent = 'Не хватает золота'; return; }
-            q.cart.push({ id: null, name, qty: 1, custom: { costGp, weightLb: Math.round(wt * 100) / 100, costText: amount ? `${amount} ${coinSel.value}` : '' } });
+            q.cart.push({ id: null, name, qty: 1, custom: { category: category.value, costGp, weightLb: Math.round(wt * 100) / 100, costText: amount ? `${amount} ${coinSel.value}` : '' } });
             save(); close(); renderBody();
           } }, 'Добавить'),
         ),
@@ -6514,7 +7431,10 @@ function buildEquipStep(st, goMech) {
 
   function renderBody() {
     bodyEl.innerHTML = '';
-    bodyEl.className = `eq-body is-${q.mode}`;
+    const purchase = q.mode === 'purchase';
+    if (purchase) layout.append(rules.aside);
+    else rules.aside.remove();
+    bodyEl.className = 'eq-body is-' + q.mode;
     bodyEl.append(...(q.mode === 'purchase' ? renderPurchase() : renderStandard()));
     refreshFoot();
   }
@@ -6561,7 +7481,7 @@ function buildEquipStep(st, goMech) {
   return el('div', { class: 'mech-step-body is-equip' },
     el('h2', { class: 'mech-step-title' }, 'Снаряжение'),
     modeBar,
-    el('div', { class: 'eq-layout' }, el('div', { class: 'eq-main' }, bodyEl), rules.aside),
+    layout,
     foot,
   );
 }
@@ -6576,9 +7496,9 @@ function spellProfile(st) {
   const raceName = st.mecRace ? st.mecRace.split('::')[1] : '';
   const raceId = raceName ? raceIdByName(raceName) : null;
   const subraceId = raceId && st.mecSubrace ? subraceIdByName(raceId, st.mecSubrace) : null;
-  const raceDesc = raceName ? _resolveRaceDesc(raceName) : null;
+  const raceDesc = mecRaceDescription(st);
   const subTraitTitles = new Set(((raceDesc?.subraces || []).find(sd => sd.name === st.mecSubrace)?.traits || []).map(t => t.title));
-  const traits = raceName ? mecActiveRaceTraits(raceName, st.mecSubrace) : [];
+  const traits = raceName ? mecActiveRaceTraits(st) : [];
   const raceTraits = traits.map(t => {
     const sub = subTraitTitles.has(t.title) && subraceId;
     return { title: t.title, text: typeof t.text === 'string' ? t.text : null, choice: t.choice || null,
@@ -6603,6 +7523,7 @@ function spellProfile(st) {
     classId: st.mecClass || null, variant: clsVariant(st),
     subclass: clsSubclassObj(st), subclassChoices: st.mecSubclassChoices || {},
     raceId, subraceId, raceLabel, raceTraits,
+    backgroundSpellIds: mecBgObj(st)?.spellIds,
     featIds, featNames, featClass: st.mecSpellFeatClass || {},
     scores, mods,
   };
@@ -6663,7 +7584,6 @@ function buildSpellsStep(st, goMech) {
   if (!_rulesLevels) import('../data/rules_levels.js').then(m => { _rulesLevels = m.RULES_LEVELS; rebuild(); }).catch(() => {});
   const { res, picks } = spellState(st);
   st.mecSpellPicks = picks;                     // устаревшие/недопустимые выборы убраны
-  if (!st._spellOpen) st._spellOpen = [];       // раскрытые карточки (UI, не в БД)
   const taken = takenMap(res, picks);
   const missing = missingPicks(res, picks);
 
@@ -6690,9 +7610,8 @@ function buildSpellsStep(st, goMech) {
   const passes = sp => (!filterText || sp.name.toLowerCase().includes(filterText) || (sp.nameEn || '').toLowerCase().includes(filterText))
     && (!filterSchool || sp.school === filterSchool);
 
-  // ── Карточка заклинания: «коротко + раскрыть»
+  // ── Карточка заклинания с краткими параметрами и кнопкой описания
   function spellCard(sp, { tags = [], selected = false, disabled = false, locked = null, fixedFrom = null, onToggle = null, ritualTip = null } = {}) {
-    const open = st._spellOpen.includes(sp.id);
     const badges = [];
     if (fixedFrom && fixedFrom > 1) badges.push(el('span', { class: 'spl-badge spl-badge--lvl' }, `с ${fixedFrom} ур.`));
     if (sp.ritual) {
@@ -6710,49 +7629,8 @@ function buildSpellsStep(st, goMech) {
       title: t === 'Опц. TCE' ? 'Это расширение списка класса из Tasha\'s Cauldron — уточните у Мастера.' : '' }, t));
     for (const a of sp.sourceAbbr || []) badges.push(el('span', { class: 'spl-src' }, a));
 
-    const chevron = el('button', {
-      class: 'spl-chevron' + (open ? ' is-open' : ''), type: 'button', 'aria-expanded': open ? 'true' : 'false',
-      title: open ? 'Свернуть' : 'Подробнее',
-      onClick: e => {
-        e.stopPropagation();
-        st._spellOpen = open ? st._spellOpen.filter(x => x !== sp.id) : [...st._spellOpen, sp.id];
-        rebuild();
-      },
-    }, open ? '▴' : '▾');
-
-    const comp = [sp.components?.v && 'В', sp.components?.s && 'С', sp.components?.m && 'М'].filter(Boolean).join(', ');
-    const body = open ? el('div', { class: 'spl-body' },
-      el('p', { class: 'spl-meta' }, `${sp.level === 0 ? 'Заговор' : sp.level + ' уровень'}, ${String(sp.school || '').toLowerCase()}`),
-      el('p', { class: 'spl-meta' }, `Компоненты: ${comp}${sp.components?.material ? ` (${sp.components.material})` : ''}`),
-      ...String(sp.description || '').split('\n').filter(Boolean).map(p => el('p', { class: 'spl-desc' }, p)),
-      sp.higherLevels ? el('p', { class: 'spl-desc spl-higher' }, el('b', {}, 'На больших уровнях. '), sp.higherLevels) : null,
-      sp.url ? el('a', { class: 'spl-link', href: sp.url, target: '_blank', rel: 'noopener', onClick: e => e.stopPropagation() }, 'на dnd.su ↗') : null,
-    ) : null;
-
-    const cls = 'spl-card' + (selected ? ' is-selected' : '') + (disabled ? ' is-disabled' : '')
-      + (locked ? ' is-locked' : '') + (fixedFrom ? ' is-fixed' : '') + (fixedFrom > 1 ? ' is-later' : '')
-      + (sp.ritual ? ' is-ritual' : '');
-    const card = el('div', { class: cls },
-      el('div', { class: 'spl-top' },
-        el('span', { class: 'spl-mark' }, fixedFrom || locked ? '🔒' : selected ? '✓' : ''),
-        el('div', { class: 'spl-head' },
-          el('span', { class: 'spl-name' }, sp.name),
-          el('span', { class: 'spl-school' }, sp.school || ''),
-        ),
-        chevron,
-      ),
-      ...spellParamsEls(st, sp), // B-34
-      locked ? el('div', { class: 'spl-locked' }, `🔒 уже есть — ${locked}`) : null,
-      badges.length ? el('div', { class: 'spl-badges' }, ...badges) : null,
-      body,
-    );
-    if (onToggle && !disabled && !locked) {
-      card.setAttribute('role', 'button');
-      card.tabIndex = 0;
-      card.addEventListener('click', onToggle);
-      card.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } });
-    }
-    return card;
+    return spellChoiceCard(sp, { badges, params: spellParamsEls(st, sp), selected, disabled, locked,
+      fixedFrom, onToggle, openDetails: (spell, opener) => openCreationSpell(st, spell, opener) });
   }
 
   // ── Группа выбора
@@ -6764,7 +7642,7 @@ function buildSpellsStep(st, goMech) {
     const full = cur.length >= g.count;
     const cards = shown.map(o => {
       const id = o.spell.id;
-      const owner = taken.get(id);
+      const owner = taken.get(spellChoiceKey(g,id));
       const locked = !g.fromGroup && owner && owner.key !== g.key ? owner.label : null;
       const selected = cur.includes(id);
       return spellCard(o.spell, {
@@ -6969,14 +7847,23 @@ export async function renderCreateNew(container, router, step = 'landing', param
       _st = Object.assign(
         freshState(),
         migrateWizardState(char._wizardState ?? {}),
-        { _charId: char.id },
+        { _charId: char.id, _existingActive: char.status === 'active', portrait: char.portrait || null },
       );
+    } else {
+      toast('Черновик не найден', 'error');
+      router.navigate('/');
+      return;
     }
   }
   // Restore draft or init fresh; step always comes from URL
   if (!_st) {
     const draft = loadDraft();
     _st = draft ? Object.assign(freshState(), migrateWizardState(draft)) : freshState();
+    if (_st._charId) {
+      const stored = await DB.get(_st._charId).catch(() => null);
+      if (stored?.status === 'draft') _st.portrait = stored.portrait || null;
+      else { _st = freshState(); localStorage.removeItem(DRAFT_KEY); }
+    }
   }
   _st.step = step;
   const st = _st;

@@ -1,3 +1,5 @@
+import { EXPANSION_RACES } from './race-expansion.js';
+
 // Race descriptions, trait plain-language descriptions and subrace descriptions
 // Source: dnd.su + PHB 5e 2014, VGtM, SCAG, EEPC
 // Used by: Step 4.4.3 (Race) in the creation wizard
@@ -18,6 +20,7 @@ const WIZARD_CANTRIPS_PHB = [
 ];
 
 export const RACE_DESCRIPTIONS = {
+  ...Object.fromEntries([...EXPANSION_RACES].reverse().map(race => [race.name, race])),
 
 
   'Гном': {

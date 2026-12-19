@@ -1,5 +1,10 @@
+import { EXPANSION_RACES } from './race-expansion.js';
+
 // Сгенерировано tools/gen_race_traits.py — особенности рас PHB дословно с dnd.su (5e14). Не править руками.
 export const RACE_TRAITS = {
+ ...Object.fromEntries([...EXPANSION_RACES].reverse().map(race => [race.id, {
+   traits: race.traits.map(trait => ({ name: trait.title, text: [trait.text] })),
+ }])),
  "dwarf": {
   "name": "Дварф",
   "url": "https://5e14.dnd.su/race/78-dwarf/",

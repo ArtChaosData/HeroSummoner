@@ -7,11 +7,19 @@
  * КД из надетого, вес, монеты. Используют: шаг «Снаряжение», «Финал», лист персонажа, миграция.
  */
 import { ITEMS, ITEM_GROUPS, WEAPON_PROPERTIES, ARMOR_RULES } from './data/equipment.js';
+import { EXPANSION_RACES } from './data/race-expansion.js';
+import { CATALOG_ITEMS } from './data/catalog-items.js';
 import { CLASS_START_EQUIP } from './data/class_starting_equipment.js';
 
 export { ITEMS, ITEM_GROUPS, WEAPON_PROPERTIES, ARMOR_RULES, CLASS_START_EQUIP };
 
-const BY_ID = new Map(ITEMS.map(i => [i.id, i]));
+export const INVENTORY_CATALOG = CATALOG_ITEMS.map(item => ({
+  ...item,
+  category: 'gear',
+  costGp: null,
+  cost: '—',
+}));
+const BY_ID = new Map([...ITEMS, ...INVENTORY_CATALOG.filter(item => !item.linked)].map(item => [item.id, item]));
 const normName = s => String(s || '').trim().toLowerCase().replace(/ё/g, 'е');
 const BY_NAME = new Map(ITEMS.map(i => [normName(i.name), i]));
 
@@ -342,6 +350,38 @@ export function gpToCoins(gp) {
   return { gp: Math.floor(cp / 100), sp: Math.floor((cp % 100) / 10), cp: cp % 10 };
 }
 export const coinsToGp = c => (c?.gp || 0) + (c?.sp || 0) / 10 + (c?.cp || 0) / 100;
+
+const COIN_VALUES = { pp: 1000, gp: 100, ep: 50, sp: 10, cp: 1 };
+
+/** Returns the remaining denominations, or null when the total is insufficient. */
+export function spendCoins(wallet, cost) {
+  const denominations = Object.entries(COIN_VALUES);
+  const remaining = {};
+  let missing = 0;
+  for (const [key, value] of denominations) {
+    const available = wallet[key] || 0;
+    const required = cost[key] || 0;
+    remaining[key] = Math.max(0, available - required);
+    missing += Math.max(0, required - available) * value;
+  }
+  // Spend coins of the requested denominations first, then make up the shortfall.
+  for (const [key, value] of denominations) {
+    const paid = Math.min(remaining[key], Math.floor(missing / value));
+    remaining[key] -= paid;
+    missing -= paid * value;
+  }
+  if (!missing) return remaining;
+  const exchange = denominations.slice().reverse().find(([key, value]) => remaining[key] && value > missing);
+  if (!exchange) return null;
+  const [key, value] = exchange;
+  remaining[key]--;
+  // Change uses the usual gold, silver and copper coins.
+  for (const [coin, quantity] of Object.entries(gpToCoins((value - missing) / 100))) {
+    remaining[coin] += quantity;
+  }
+  return remaining;
+}
+
 export function fmtCoins(c) {
   const parts = [];
   if (c?.gp) parts.push(`${c.gp} зм`);
@@ -436,7 +476,8 @@ export function armorClass(entries, stats, profs) {
   return { ac, armor, shield, warnings, mamBonus };
 }
 
-export const carryCapacity = str => (str || 10) * 15;
+export const carryCapacity = (str, raceId) =>
+  (str || 10) * 15 * (EXPANSION_RACES.find(race => race.id === raceId)?.carryMultiplier || 1);
 
 // ─── Металл в доспехах — для друида (B-12/B-05, решение заказчика 2026-09-28) ─────
 // dnd.su, Друид → Владения: «лёгкие доспехи, средние доспехи, щиты (друиды не носят доспехи и щиты из металла)».

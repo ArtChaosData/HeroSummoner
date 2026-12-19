@@ -1,3 +1,6 @@
+import { EXPANSION_BACKGROUNDS } from './background-expansion.js';
+import { BACKGROUND_DESCRIPTIONS, GRINNER, HAUNTED_ONE, HOUSE_AGENT, RAVENLOFT_INVESTIGATOR, SCAG_BACKGROUNDS, VOLSTRUCKER_AGENT } from './background_descriptions.js';
+
 // Сгенерировано tools/gen_bg_features.py — умения предысторий PHB дословно с dnd.su (5e14). Не править руками.
 export const BG_FEATURES = {
  "Артист": {
@@ -95,3 +98,11 @@ export const BG_FEATURES = {
   "url": "https://dnd.su/backgrounds/770-pirate/"
  }
 };
+
+for (const bg of [...EXPANSION_BACKGROUNDS, HOUSE_AGENT, GRINNER, VOLSTRUCKER_AGENT, HAUNTED_ONE, RAVENLOFT_INVESTIGATOR]) {
+  BG_FEATURES[bg.name] = { ...bg.feature, url: bg.url };
+}
+
+for (const { name, url } of SCAG_BACKGROUNDS) {
+  BG_FEATURES[name] = { ...BACKGROUND_DESCRIPTIONS[name].feature, url };
+}

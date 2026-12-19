@@ -8,12 +8,14 @@
 
 # 2. Разрешить сервис
 !/.gitignore
+!/README.md
 !/index.html
 !/manifest.json
 !/sw.js
 !/css/
 !/js/
 !/assets/
+/assets/icon_hs.svg
 
 # 3. Мусор, который может завестись внутри разрешённых папок
 Thumbs.db

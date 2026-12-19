@@ -1,128 +1,50 @@
-/**
- * HeroSummoner — IndexedDB wrapper
- *
- * Object stores:
- *   characters  character model v1 (schemaVersion 5) — see js/character.js and
- *               docs/SPECIFICATION.md §2.1. DB_VERSION 2/3 migrate stored records once
- *               (3: снаряжение в записи — Э3, ТЗ 4.4.7 v0.32).
- *   backup_v4   (DB_VERSION 5, П3) — копия всех записей ДО миграции на schemaVersion 5, как были (резервная копия;
- *               мигрирует только `characters`, эта копия не меняется).
- */
-import { migrateCharacter } from './character.js';
-
-const DB_NAME    = 'HeroSummonerDB';
-const DB_VERSION = 5;   // 2: character model v1 (E1); 3: equipment (E3); 4: названия языков dnd.su (B-14); 5: backgroundFeature (B-22) + backup_v4 — records migrated in onupgradeneeded
-
-let _db = null;
-
-function openDB() {
-  if (_db) return Promise.resolve(_db);
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-
-    req.onerror = () => reject(req.error);
-    req.onsuccess = () => { _db = req.result; resolve(_db); };
-
-    req.onupgradeneeded = e => {
-      const db = e.target.result;
-
-      if (!db.objectStoreNames.contains('characters')) {
-        const store = db.createObjectStore('characters', { keyPath: 'id' });
-        store.createIndex('status',   'status',   { unique: false });
-        store.createIndex('favorite', 'favorite', { unique: false });
-        store.createIndex('updatedAt','updatedAt', { unique: false });
+/** IndexedDB storage v6. Isolated from the legacy project. Writes resolve only after commit. */
+import { normalizeCharacter, makeGame, projectGame, updateGame, validateImport, avoidCollisions, exportPayload, newId } from './games.js';
+const DB_NAME='HeroSummonerMVP', DB_VERSION=1;
+let connection;
+function openDB(){
+  if(!connection) connection=new Promise((resolve,reject)=>{
+    const req=indexedDB.open(DB_NAME,DB_VERSION);
+    req.onerror=()=>reject(req.error);
+    req.onblocked=()=>reject(Error('Закройте другие вкладки HeroSummoner и повторите.'));
+    req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains('characters'))req.result.createObjectStore('characters',{keyPath:'id'});};
+    req.onsuccess=()=>{const db=req.result;db.onversionchange=()=>{db.close();connection=null;};resolve(db);};
+  }).catch(e=>{connection=null;throw e;});
+  return connection;
+}
+const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+async function transact(mode,fn){
+  const db=await openDB(),tx=db.transaction('characters',mode),s=tx.objectStore('characters');
+  const done=new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Транзакция отменена'));tx.onerror=()=>reject(tx.error);});
+  try{const result=await fn(s);await done;return result;}catch(e){try{tx.abort();}catch{} await done.catch(()=>{});throw e;}
+}
+const sorted=a=>a.sort((x,y)=>Number(Boolean(y.favorite))-Number(Boolean(x.favorite))||(y.updatedAt||0)-(x.updatedAt||0));
+export const DB={
+  async getAll(){return transact('readonly',async s=>sorted((await req(s.getAll())).map(normalizeCharacter)));},
+  async get(id){return transact('readonly',async s=>{
+    const direct=await req(s.get(id));if(direct)return normalizeCharacter(direct);
+    for(const raw of await req(s.getAll())){const base=normalizeCharacter(raw),game=base.games.find(g=>g.id===id);if(game)return projectGame(base,game);}
+  });},
+  async put(character,{biography}={}){return transact('readwrite',async s=>{
+    if(character._characterId){const base=normalizeCharacter(await req(s.get(character._characterId)));if(!base)throw Error('Персонаж удалён.');updateGame(base,character);await req(s.put(base));return {...character,_revision:base.games.find(g=>g.id===character.id).revision};}
+    let rec=structuredClone(character);rec.id||=newId();rec.createdAt||=Date.now();rec.updatedAt=Date.now();
+    const raw=await req(s.get(rec.id));const old=raw&&normalizeCharacter(raw);
+    if(old?.games.length){ // Master mechanics immutable once any game exists; identity fields can be edited.
+      if(rec.status==='draft')throw Error('Нельзя превратить игрового персонажа в черновик.');
+      rec={...old,...Object.fromEntries(['name','portrait','playerName','alignment','favorite','status'].filter(k=>Object.hasOwn(rec,k)).map(k=>[k,rec[k]])),updatedAt:Date.now()};
+      for(const key of ['traits','ideals','bonds','flaws','backstory']){
+        if(typeof biography?.[key]==='string'){rec._wizardState||={};rec._wizardState[key]=biography[key];}
       }
-
-      // П3 (schemaVersion 5): резервная копия записей до миграции — отдельное хранилище, не меняется
-      const backup = e.oldVersion >= 1 && e.oldVersion < 5 && !db.objectStoreNames.contains('backup_v4')
-        ? db.createObjectStore('backup_v4', { keyPath: 'id' }) : null;
-
-      // v1 → v2 → v3 → v4 → v5: migrate every stored character in the upgrade transaction (one pass, never deletes).
-      if (e.oldVersion >= 1 && e.oldVersion < 5) {
-        const cursorReq = req.transaction.objectStore('characters').openCursor();
-        cursorReq.onsuccess = () => {
-          const cursor = cursorReq.result;
-          if (!cursor) return;
-          try { if (backup && cursor.value?.id) backup.put(structuredClone(cursor.value)); }
-          catch (err) { console.error('HeroSummoner: backup failed for', cursor.value?.id, err); }
-          try {
-            cursor.update(migrateCharacter(cursor.value));
-          } catch (err) {
-            // Keep the record untouched; migrateCharacter runs again on the next read.
-            console.error('HeroSummoner: migration failed for', cursor.value?.id, err);
-          }
-          cursor.continue();
-        };
-      }
-    };
-  });
-}
-
-function store(mode = 'readonly') {
-  return openDB().then(db =>
-    db.transaction('characters', mode).objectStore('characters')
-  );
-}
-
-function wrap(req) {
-  return new Promise((res, rej) => {
-    req.onsuccess = () => res(req.result);
-    req.onerror   = () => rej(req.error);
-  });
-}
-
-export const DB = {
-  /** Return all characters, sorted: favorites first, then by updatedAt desc. */
-  async getAll() {
-    const s = await store();
-    const all = (await wrap(s.getAll())).map(migrateCharacter);
-    return all.sort((a, b) => {
-      if (a.favorite && !b.favorite) return -1;
-      if (!a.favorite && b.favorite) return  1;
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
-    });
-  },
-
-  async get(id) {
-    const s = await store();
-    return migrateCharacter(await wrap(s.get(id)));
-  },
-
-  async put(character) {
-    if (!character.id)        character.id        = crypto.randomUUID();
-    if (!character.createdAt) character.createdAt = Date.now();
-    character.updatedAt = Date.now();
-
-    const s = await store('readwrite');
-    await wrap(s.put(character));
-    return character;
-  },
-
-  async delete(id) {
-    const s = await store('readwrite');
-    return wrap(s.delete(id));
-  },
-
-  /** Export all characters as JSON blob. */
-  async exportJSON() {
-    const all = await this.getAll();
-    const blob = new Blob(
-      [JSON.stringify({ version: 2, characters: all }, null, 2)],
-      { type: 'application/json' }
-    );
-    return blob;
-  },
-
-  /** Import characters from JSON (merges by id). */
-  async importJSON(jsonText) {
-    const data = JSON.parse(jsonText);
-    const chars = Array.isArray(data) ? data : (data.characters || []);
-    const s = await store('readwrite');
-    for (const raw of chars) {
-      const c = migrateCharacter(raw);
-      if (!c.id) c.id = crypto.randomUUID();
-      await wrap(s.put(c));
+    } else { // A draft has no games; promote it only upon finishing.
+      if(rec.status!=='draft'&&!rec.games?.length)delete rec.games;
+      rec=normalizeCharacter(rec);
     }
-    return chars.length;
-  },
+    await req(s.put(rec));return rec;
+  });},
+  async delete(id){return transact('readwrite',s=>req(s.delete(id)));},
+  async createGame(id,options={}){return transact('readwrite',async s=>{const base=normalizeCharacter(await req(s.get(id)));if(!base||base.status==='draft')throw Error('Сначала завершите персонажа.');const {name,type,advancement}=options;const game=makeGame(base,{name,type,advancement});base.games.push(game);base.updatedAt=Date.now();await req(s.put(base));return game;});},
+  async renameGame(id,gameId,name,type){return transact('readwrite',async s=>{const base=normalizeCharacter(await req(s.get(id)));const game=base?.games.find(g=>g.id===gameId);if(!game)throw Error('Игра не найдена.');if(typeof name!=='string'||!name.trim()||name.trim().length>500)throw Error('Введите название до 500 символов.');if(type&&!['campaign','oneshot'].includes(type))throw Error('Некорректный тип игры.');game.name=name.trim();if(type)game.type=type;game.updatedAt=base.updatedAt=Date.now();await req(s.put(base));return game;});},
+  async deleteGame(id,gameId){return transact('readwrite',async s=>{const base=normalizeCharacter(await req(s.get(id)));if(!base||!base.games.some(g=>g.id===gameId))throw Error('Игра не найдена.');if(base.games.length<=1)throw Error('Нельзя удалить единственную игру.');base.games=base.games.filter(g=>g.id!==gameId);base.updatedAt=Date.now();await req(s.put(base));});},
+  async exportJSON(id,gameId){let all=await this.getAll();if(id){all=all.filter(c=>c.id===id);if(!all.length)throw Error('Персонаж не найден.');if(gameId){all[0].games=all[0].games.filter(g=>g.id===gameId);if(!all[0].games.length)throw Error('Игра не найдена.');}}return new Blob([JSON.stringify(exportPayload(all),null,2)],{type:'application/json'});},
+  async importJSON(jsonText,options){const imported=validateImport(jsonText,options);return transact('readwrite',async s=>{const existing=(await req(s.getAll())).map(normalizeCharacter);const chars=avoidCollisions(imported,existing);for(const c of chars)await req(s.add(c));return chars.length;});},
 };
