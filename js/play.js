@@ -2,7 +2,7 @@ import { progressionValue, spellSlotsAt, spellAbility, HIT_DICE, XP_THRESHOLDS, 
 export { HIT_DICE, XP_THRESHOLDS as XP };
 import { expansionResources } from './data/subclass-expansion.js';
 import { FEATURE_RESOURCES, resourceCount } from './data/feature_resources.js';
-import { equipProfs, isProficient, itemById } from './equipment.js';
+import { equipProfs, equippedArmor, isProficient, itemById, resolveInventoryItem } from './equipment.js';
 import { characterLevel } from './character.js';
 import { SPELLS, getSpellById } from './data/spells.js';
 import { CLASS_FEATURES, featureName, isOptionalFeature } from './data/class_features.js';
@@ -87,7 +87,8 @@ export function passiveBonus(record,kind){return featPassive((record.grants||[])
 export function hitDieHealing(record,roll){const con=mod(record.stats?.con);return Math.max(hasFeat(record,'durable')?Math.max(2,2*con):0,roll+con);}
 export function armorRestrictions(record){
  const profs=equipProfs(record.grants);
- const equipped=(record.equipment?.items||[]).filter(e=>e.equipped).map(e=>itemById(e.id)).filter(i=>i&&['armor','shield'].includes(i.category));
+ const {armor,shield}=equippedArmor(record.equipment?.items);
+ const equipped=[armor,shield].filter(Boolean);
  const untrained=equipped.some(i=>!isProficient(i,profs));
  const stealth=equipped.some(i=>i.stealthDisadv&&!(i.group==='medium'&&profs.mediumArmorMaster));
  return {untrained,stealth,canCast:!untrained};
@@ -96,14 +97,36 @@ export function infiltratorAdvantage(record,skill){
  return skill==='Скрытность'&&armorModel(record)==='Лазутчик'&&!!activeArcaneArmor(record);
 }
 export function armorDisadvantage(record,key,skill){const a=armorRestrictions(record);return (a.untrained&&['str','dex'].includes(key))||(a.stealth&&skill==='Скрытность');}
+
+const assembledWeaponKey = entry => entry?.templateOriginalName
+  ? `template:${JSON.stringify([entry.templateOriginalName, entry.baseItemOriginalName, entry.choices?.damageType])}`
+  : null;
+
+export function inventoryWeapon(entry) {
+  const key = assembledWeaponKey(entry);
+  const resolved = key ? resolveInventoryItem(entry) : itemById(entry.id);
+  if (resolved?.category !== 'weapon') return null;
+  const base = key ? itemById(resolved.id) : resolved;
+  if (!base) return null;
+  const item = key ? { ...base, magicBonus: resolved.magicBonus } : base;
+  return { entry, item, name: (key && (entry.displayName || entry.name)) || item.name, key: key || item.id };
+}
+
 export function weaponAttack(record,item,{hands=1,otherWeapon=false,entry=null}={}){
  const stats=record.stats||{},str=mod(stats.str),dex=mod(stats.dex);
  const ranged=item.group?.includes('ranged'),finesse=item.properties?.some(p=>p.id==='finesse');
- const monkWeapon=record.classId==='monk'&&!((record.equipment?.items||[]).some(e=>e.equipped&&['armor','shield'].includes(itemById(e.id)?.category)))&&(isKenseiWeapon(record,item)||item.name==='Короткий меч'||item.group==='simple-melee'&&!item.properties?.some(p=>['heavy','two-handed','two_handed'].includes(p.id)));const effect=infusionWeaponEffects(record,item,entry);let abilityKey=hybridAttackAbility(record,item,(finesse||monkWeapon)?(str>=dex?'str':'dex'):ranged?'dex':'str');if(record.classId==='artificer'&&record.labels?.subclass==='Боевой кузнец'&&characterLevel(record)>=3&&effect.magic&&mod(stats.int)>mod(stats[abilityKey]))abilityKey='int';const ability=mod(stats[abilityKey]);
+ const {armor,shield}=equippedArmor(record.equipment?.items);
+ const monkWeapon=record.classId==='monk'&&!armor&&!shield&&(isKenseiWeapon(record,item)||item.name==='Короткий меч'||item.group==='simple-melee'&&!item.properties?.some(p=>['heavy','two-handed','two_handed'].includes(p.id)));
+ const effect=infusionWeaponEffects(record,item,entry);
+ const magicBonus=item.magicBonus ?? 0;
+ const weaponBonus=magicBonus+effect.bonus;
+ let abilityKey=hybridAttackAbility(record,item,(finesse||monkWeapon)?(str>=dex?'str':'dex'):ranged?'dex':'str',assembledWeaponKey(entry));
+ if(record.classId==='artificer'&&record.labels?.subclass==='Боевой кузнец'&&characterLevel(record)>=3&&(effect.magic||magicBonus>0)&&mod(stats.int)>mod(stats[abilityKey]))abilityKey='int';
+ const ability=mod(stats[abilityKey]);
  const proficient=isProficient(item,equipProfs(record.grants))===true;
  const style=name=>(record.grants||[]).some(g=>g.slot==='fighting_style'&&g.value===name);
  const dueling=style('Дуэлянт')&&!ranged&&hands===1&&!otherWeapon&&!item.properties?.some(p=>['two-handed','two_handed'].includes(p.id));
- return {bonus:ability+effect.bonus+(proficient?pbFor(record):0)+(style('Стрельба')&&ranged?2:0),damageBonus:ability+effect.bonus+(dueling?2:0),proficient,abilityKey,dueling};
+ return {bonus:ability+weaponBonus+(proficient?pbFor(record):0)+(style('Стрельба')&&ranged?2:0),damageBonus:ability+weaponBonus+(dueling?2:0),proficient,abilityKey,dueling};
 }
 
 
@@ -155,7 +178,8 @@ export function castInnate(record,id,key){
 }
 export function unarmedAttack(record) {
   const str=mod(record.stats?.str),dex=mod(record.stats?.dex),level=characterLevel(record),pb=Math.ceil(level/4)+1;
-  const martial=record.classId==='monk'&&!(record.equipment?.items||[]).some(e=>e.equipped&&['armor','shield'].includes(itemById(e.id)?.category));
+  const {armor,shield}=equippedArmor(record.equipment?.items);
+  const martial=record.classId==='monk'&&!armor&&!shield;
   const ability=martial?Math.max(str,dex):str;
   return {bonus:ability+pb,damage:martial?progressionValue('monk','Боевые искусства',level):hasFeat(record,'tavern-brawler')?'к4':null,damageBonus:ability};
 }
@@ -163,10 +187,10 @@ export function unarmedAttack(record) {
 /** Class movement bonuses are applied only while compatible armor is equipped. */
 export function classSpeedBonus(record) {
  const level=characterLevel(record);
- const categories=(record.equipment?.items||[]).filter(e=>e.equipped).map(e=>itemById(e.id)).filter(Boolean);
- if(record.classId==='monk'&&!categories.some(i=>['armor','shield'].includes(i.category)))
+ const {armor,shield}=equippedArmor(record.equipment?.items);
+ if(record.classId==='monk'&&!armor&&!shield)
    return Number.parseInt(progressionValue('monk','Скорость без доспехов',level),10)||0;
- if(record.classId==='barbarian'&&level>=5&&!categories.some(i=>i.category==='armor'&&i.group==='heavy'))return 10;
+ if(record.classId==='barbarian'&&level>=5&&armor?.group!=='heavy')return 10;
  return hybridSpeedBonus(record)+martialSpeedBonus(record)+(record.classId==='paladin'&&record.labels?.subclass==='Клятва славы'&&level>=7?10:0);
 }
 

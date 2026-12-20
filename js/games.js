@@ -1,5 +1,5 @@
 /** Game branches, schema v6. Base character stays at level 1; game snapshots own all mutable mechanical state. */
-import { migrateCharacter } from './character.js';
+import { migrateCharacter, normalizeInventoryItem } from './character.js';
 const clone = x => structuredClone(x);
 export const newId = () => globalThis.crypto.randomUUID();
 const object = o => !!o && typeof o === 'object' && !Array.isArray(o);
@@ -16,6 +16,10 @@ export function normalizeCharacter(raw) {
   const rec=migrateCharacter(clone(raw));
   if (!rec) return rec;
   rec.schemaVersion=6;
+  // Сессия 1: собранные экземпляры предметов из шаблонов — нормализация базы и снимков игр
+  // (старые записи без новых полей normalizeInventoryItem не трогает; идемпотентно).
+  if (rec.equipment?.items) rec.equipment.items=rec.equipment.items.map(normalizeInventoryItem);
+  for (const g of rec.games||[]) if (g?.state?.equipment?.items) g.state.equipment.items=g.state.equipment.items.map(normalizeInventoryItem);
   if (!Array.isArray(rec.games)) {
     rec.games=[];
     if (rec.status !== 'draft') rec.games.push(makeGame(rec,{name:'Основная',preserve:true,id:`game-${rec.id || newId()}`}));
@@ -78,11 +82,16 @@ export function validateImport(input, {skipPortraits=false}={}) {
     && (p.manualFeatures==null||Array.isArray(p.manualFeatures)&&p.manualFeatures.every(f=>object(f)&&texts(f.name)&&texts(f.description)))
     && (p.manualResources==null||Array.isArray(p.manualResources)&&p.manualResources.every(r=>object(r)&&texts(r.id)&&texts(r.name)&&int(r.max,1,999999999)&&optionalText(r.rest)));
   const validLabels = labels => labels==null||object(labels)&&Object.values(labels).every(optionalText);
+  // Сессия 1: новые поля собранных экземпляров (templateOriginalName/baseItemOriginalName/choices/displayName)
+  // допускаются у любой записи инвентаря; битые типы — отбраковка импорта.
+  const validItem = i => object(i)&&optionalText(i.name)&&int(i.qty,1,999999999)
+    &&optionalText(i.templateOriginalName)&&optionalText(i.baseItemOriginalName)&&optionalText(i.displayName)
+    &&(i.choices==null||(object(i.choices)&&optionalText(i.choices.damageType)));
   const stateValid=(s,label) => {
     if(!object(s)||!classes.has(s.classId)||!validLabels(s.labels)||!Array.isArray(s.levels)||!s.levels.length||s.levels.length>20||!s.levels.every((l,i)=>object(l)&&l.level===i+1&&(!l.classId||l.classId===s.classId))||!validGrants(s.grants)) throw Error(`${label}: повреждены уровни или владения.`);
     if(!object(s.stats)||!['str','dex','con','int','wis','cha'].every(k=>int(s.stats[k],1,30))) throw Error(`${label}: некорректные характеристики.`);
     if(!object(s.hp)||!int(s.hp.max,1,999999999)||!int(s.hp.current,0,s.hp.max)) throw Error(`${label}: некорректные хиты.`);
-    if(s.equipment!=null&&(!object(s.equipment)||!Array.isArray(s.equipment.items)||s.equipment.items.some(i=>!object(i)||!optionalText(i.name)||!int(i.qty,1,999999999))||(s.equipment.coins!=null&&!numbers(s.equipment.coins)))) throw Error(`${label}: повреждено снаряжение.`);
+    if(s.equipment!=null&&(!object(s.equipment)||!Array.isArray(s.equipment.items)||s.equipment.items.some(i=>!validItem(i))||(s.equipment.coins!=null&&!numbers(s.equipment.coins)))) throw Error(`${label}: повреждено снаряжение.`);
     const art=s.play?.artificer;
     if (art != null && (!object(art) || (art.active !== undefined && (!Array.isArray(art.active) || !art.active.every(x=>object(x)&&texts(x.name)&&texts(x.key)))))) throw Error(label+': повреждены данные инфузий Изобретателя.');
     if(s.play!=null&&!validPlay(s.play)) throw Error(`${label}: повреждён игровой прогресс.`);

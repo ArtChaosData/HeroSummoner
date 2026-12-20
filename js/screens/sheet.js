@@ -2,9 +2,10 @@ import { expansionRaceEdition } from '../data/race-expansion.js';
 import { DB } from '../db.js';
 import { updateGame, exportPayload } from '../games.js';
 import { el, toast, downloadBlob, heroExportFilename } from '../utils.js';
-import { legacyView, characterLevel } from '../character.js';
+import { legacyView, characterLevel, makeAssembledItem, assembledDisplayName } from '../character.js';
 import { deriveCharacter, classLabel, raceLabel } from '../derive.js';
-import { ITEMS, INVENTORY_CATALOG, itemById, entryName, itemStats, fmtWeight, totalWeight, carryCapacity, setEquipped, gpToCoins, spendCoins } from '../equipment.js';
+import { ITEMS, INVENTORY_CATALOG, itemById, entryName, itemStats, ITEM_GROUPS, fmtWeight, totalWeight, carryCapacity, setEquipped, gpToCoins, spendCoins, resolveInventoryItem } from '../equipment.js';
+import { CATALOG_ITEMS } from '../data/catalog-items.js';
 import { showCompendiumEntry } from './compendium.js';
 import { SPELLS, getSpellById } from '../data/spells.js';
 import { spellDisplay } from '../spell-display.js';
@@ -37,6 +38,60 @@ const card=(title,...children)=>E('section','hs-card',E('h2','hs-card-title',tit
 const details=(title,...children)=>el('details',{class:'hs-details'},el('summary',{},title),...children);
 const select=(label,options,value)=>{const node=el('select',{'aria-label':label,class:'hs-input'},...options.map(([val,lab])=>el('option',{value:val},lab)));node.value=value;return node;};
 const count=(x,max)=>Math.min(max,Math.max(0,Math.floor(Number(x)||0)));
+
+// ─── Шаблоны magic-предметов (compendium/items.json, сессия 4): выбор базы/типа урона при добавлении ───
+const catalogNameOf=originalName=>CATALOG_ITEMS.find(it=>it.originalName===originalName)?.name||originalName;
+const originalByNameEn=new Map();
+for(const it of CATALOG_ITEMS)if(it.nameEn&&it.originalName&&!originalByNameEn.has(it.nameEn))originalByNameEn.set(it.nameEn,it.originalName);
+const TEMPLATES=CATALOG_ITEMS.filter(it=>it.isTemplate);
+const templatesForBase=originalName=>TEMPLATES.filter(t=>(t.templateMeta?.allowedBaseOriginalNames||[]).includes(originalName));
+/** Модальное окно шаблона: выбор базы/типа урона (mode), предпросмотр и правка имени, создание собранного экземпляра. */
+function openTemplateDialog(template,opener,apply,preset={}){
+  const { dialog, body } = openRuleDialog(template.name, opener);
+  dialog.style.maxWidth = '32rem';
+  const meta = template.templateMeta || {};
+  const bases = (meta.mode === 'base_item' || meta.mode === 'base_item_and_damage_type') ? (meta.allowedBaseOriginalNames || []) : [];
+  const types = (meta.mode === 'damage_type' || meta.mode === 'base_item_and_damage_type') ? (meta.damageTypes || []) : [];
+  const baseSel = bases.length ? select('Базовый предмет', bases.map(bn => [bn, catalogNameOf(bn)]),
+    preset.baseItemOriginalName && bases.includes(preset.baseItemOriginalName) ? preset.baseItemOriginalName : bases[0]) : null;
+  const typeSel = types.length ? select('Тип урона', types.map(t => [t, t]),
+    preset.damageType && types.includes(preset.damageType) ? preset.damageType : types[0]) : null;
+  const nameInput = txt('Название');
+  const qtyInput = num('Количество', Math.max(1, count(preset.qty || 1, 999)), 1, 999);
+  const preview = () => { nameInput.value = assembledDisplayName({ templateOriginalName: template.originalName, baseItemOriginalName: baseSel?.value || null, choices: { damageType: typeSel?.value || null } }); };
+  preview();
+  baseSel?.addEventListener('change', preview);
+  typeSel?.addEventListener('change', preview);
+  const form = el('form', { class: 'hs-card' },
+    ...(baseSel ? [field('Базовый предмет', baseSel)] : []),
+    ...(typeSel ? [field('Тип урона', typeSel)] : []),
+    field('Название', nameInput), field('Количество', qtyInput),
+    el('small', 'hs-muted', 'Шаблон добавляется в сумку как собранный предмет; характеристики базового предмета применяются автоматически.'),
+    el('button', { type: 'submit', class: 'hs-btn hs-primary' }, 'Добавить'));
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const entry = makeAssembledItem(template.originalName, {
+      baseItemOriginalName: baseSel?.value || null,
+      damageType: typeSel?.value || null,
+      qty: Math.max(1, count(qtyInput.value, 999)),
+      source: 'play',
+    });
+    const custom = nameInput.value.trim();
+    if (custom && custom !== entry.displayName) { entry.displayName = custom; entry.name = custom; }
+    apply(entry);
+    dialog.close();
+  });
+  body.append(E('h2', 'cls-rules-title', template.name), form);
+  (baseSel || typeSel || nameInput).focus();
+}
+/** Выбор шаблона для предмета: один шаблон — сразу диалог, несколько — список кнопок. */
+function openTemplatePicker(templates, preset, opener, apply) {
+  if (templates.length === 1) { openTemplateDialog(templates[0], opener, apply, preset); return; }
+  const { dialog, body } = openRuleDialog('Применить шаблон', opener);
+  dialog.style.maxWidth = '26rem';
+  body.append(E('h2', 'cls-rules-title', 'Применить шаблон / зачаровать'),
+    E('div', 'hs-card', ...templates.map(t => b(t.name, event => { dialog.close(); openTemplateDialog(t, opener, apply, preset); }))));
+}
 export async function renderSheet(container,router,{id}={}){
   document.querySelector('.create-header-id')?.remove();document.querySelector('.app-header')?.classList.remove('app-header--create');const a=document.getElementById('header-actions');if(a)a.innerHTML='';
   let record=await DB.get(id);if(!record){container.replaceChildren(card('Персонаж не найден',b('← К списку',()=>router.navigate('/'))));return;}
@@ -238,7 +293,7 @@ export async function renderSheet(container,router,{id}={}){
     let body=[],battle=[],ability=[],magic=[],feature=[],inventory=[],profileBody=[];
     {
       const death=hp.current===0?card(p.dead?'Персонаж погиб':p.stable?'Стабилизирован':'Спасброски от смерти',row(E('span','hs-positive-label',`Успехи ${p.deathSuccess}/3`),E('span','hs-danger-label',`Провалы ${p.deathFailure}/3`)),!p.dead&&!p.stable?row(b('Бросить к20',()=>{const n=P.die(20);displayRoll('Спасбросок от смерти',{rolls:[n],bonus:0,total:n});change(()=>P.deathSave(record,n))}),b('Успех',()=>change(()=>P.deathSave(record,10))),b('Провал',()=>change(()=>P.deathSave(record,9))),b('Крит. урон',()=>change(()=>P.damage(record,1,true)))):null,b('Сбросить статус (решение мастера)',()=>{if(window.confirm('Сбросить смерть/стабилизацию?'))change(p=>{p.dead=p.stable=false;p.deathFailure=p.deathSuccess=0;})})):null;
-      const attacks=(record.equipment?.items||[]).map(entry=>({entry,i:itemById(entry.id)})).filter(x=>x.i?.category==='weapon');
+      const attacks=(record.equipment?.items||[]).map(entry=>P.inventoryWeapon(entry)).filter(Boolean);
       const unarmed=P.unarmedAttack(record);const unarmedDamage=unarmed.damage?`${unarmed.damage}${P.sign(unarmed.damageBonus)}`:String(Math.max(0,1+unarmed.damageBonus));const atkRows=[E('div','hs-item',E('strong','','Безоружный удар'),row(b(P.sign(unarmed.bonus),e=>d20('Безоружный удар',unarmed.bonus,e,disadv(record.classId==='monk'&&m('dex')>m('str')&&!armor.untrained?'dex':'str'))),b(`Урон ${unarmedDamage}`,()=>{if(unarmed.damage)displayRoll('Безоружный удар — урон',P.rollDice(unarmedDamage));else toast(`Урон: ${unarmedDamage}`)})))];
       const naturalAttack = edition?.naturalAttack;
       if (naturalAttack) {
@@ -251,13 +306,14 @@ export async function renderSheet(container,router,{id}={}){
           row(b(`Атака ${P.sign(unarmed.bonus)}`, e => d20(naturalAttack.name, unarmed.bonus, e, disadv(ability))),
             b(`Урон ${damage.replace('d','к')}`, () => displayRoll(naturalAttack.name + ' — урон', P.rollDice(damage))))));
       }
-      for(const {entry,i} of attacks.filter((x,n,a)=>record.classId==='artificer'||a.findIndex(y=>y.i.id===x.i.id)===n)){
+      for(const w of attacks.filter((x,n,a)=>record.classId==='artificer'||a.findIndex(y=>y.key===x.key)===n)){
+        const {entry}=w,i=w.item;
         const atk=P.weaponAttack(record,i,{entry}),base=P.weaponAttack(record,i,{otherWeapon:true,entry}),two=P.weaponAttack(record,i,{hands:2,entry});
         const bonus=P.sign(base.damageBonus),duelBonus=P.sign(atk.damageBonus),twoBonus=P.sign(two.damageBonus);
-        const dmg=(label,dice,mod)=>b(label,()=>displayRoll(i.name+' — урон',P.rollDice(dice+mod)));const hex=validHexWeapon(record,i),selectedHex=hex&&[i.id,i.name].includes(selectedHexWeapon(record));
-        atkRows.push(E('div','hs-item',E('div','hs-grow',E('strong','',i.name+(activeInfusions(record).some(x=>x.key===entry.artificerKey)?' · инфузия':'')),E('small','hs-muted',`${i.damageType||''}${atk.proficient?' · владение':' · без владения'}${disadv(atk.abilityKey)?' · помеха':''}`)),row(
-          hex?b(selectedHex?'Оружие проклятия ✓':'Назначить оружием проклятия',()=>{if(selectedHex||window.confirm('Смена выбранного оружия возможна после продолжительного отдыха. Подтверждаете?'))change(p=>p.hexWeapon=selectedHex?'':i.id)},'hs-btn',{'aria-pressed':String(selectedHex)}):null,
-            b(`Атака ${P.sign(atk.bonus)}`,e=>d20(i.name,atk.bonus,e,disadv(atk.abilityKey))),
+        const dmg=(label,dice,mod)=>b(label,()=>displayRoll(w.name+' — урон',P.rollDice(dice+mod)));const hex=validHexWeapon(record,i),selectedHex=hex&&(w.key.startsWith('template:')?[w.key]:[i.id,i.name]).includes(selectedHexWeapon(record));
+        atkRows.push(E('div','hs-item',E('div','hs-grow',E('strong','',w.name+(activeInfusions(record).some(x=>x.key===entry.artificerKey)?' · инфузия':'')),E('small','hs-muted',`${i.damageType||''}${atk.proficient?' · владение':' · без владения'}${disadv(atk.abilityKey)?' · помеха':''}`)),row(
+          hex?b(selectedHex?'Оружие проклятия ✓':'Назначить оружием проклятия',()=>{if(selectedHex||window.confirm('Смена выбранного оружия возможна после продолжительного отдыха. Подтверждаете?'))change(p=>p.hexWeapon=selectedHex?'':w.key)},'hs-btn',{'aria-pressed':String(selectedHex)}):null,
+            b(`Атака ${P.sign(atk.bonus)}`,e=>d20(w.name,atk.bonus,e,disadv(atk.abilityKey))),
           i.damage&&i.damage!=='-'?dmg(i.damage+bonus,i.damage,bonus):E('span','hs-muted','Без урона'),
           atk.dueling&&i.damage&&i.damage!=='-'?dmg('Дуэлянт (одно оружие) '+i.damage+duelBonus,i.damage,duelBonus):null,
           i.properties?.find(prop=>prop.id==='versatile')?.damage?dmg('Двумя руками '+i.properties.find(prop=>prop.id==='versatile').damage+twoBonus,i.properties.find(prop=>prop.id==='versatile').damage,twoBonus):null)));
@@ -672,7 +728,9 @@ export async function renderSheet(container,router,{id}={}){
        ]), cat[0]?.id);
        const qty = num('Количество', 1, 1, 999), customName = txt('Свой предмет'), customWeight = num('Вес единицы', 0, 0, 10000);
        customWeight.step = '0.1';
-      const addItem = purchase => {
+      const addItem = (purchase, opener) => {
+        const tpl = TEMPLATES.find(t => t.id === picker.value);
+        if (tpl) { openTemplateDialog(tpl, opener, entry => change(() => items.push(entry))); return; }
         const item = itemById(picker.value);
         if (!item) return;
         const n = Math.max(1, count(qty.value, 999));
@@ -709,8 +767,8 @@ export async function renderSheet(container,router,{id}={}){
         E('div', 'hs-coin-inputs', ...inputs.map(entry => entry.field)),
         row(b('− Потратить', () => calculateCoins(false)), b('+ Добавить', () => calculateCoins(true))),
         E('div', 'hs-coin-balances', ...denominations.map(([key, abbr]) => E('span', '', String(coins[key] || 0) + ' ' + abbr)))),
-        card(`Снаряжение · ${fmtWeight(totalWeight(items)+P.coinWeight(coins))} / ${fmtWeight(carryCapacity(record.stats?.str, record.raceId))}`,...items.map((entry,i)=>{const item=itemById(entry.id);return E('div','hs-item',E('div','hs-grow',E('strong','',entryName(entry)),E('small','hs-muted',item?.catalogId ? item.book : item ? itemStats(item) : 'Свой предмет'),
-           item?.catalogId ? b('Правила', event => showCompendiumEntry('items', item.catalogId, event.currentTarget)) : null),E('span','',`×${entry.qty}`),row(b('−',()=>change(()=>{entry.qty-=1;if(entry.qty<=0)items.splice(i,1); })),b('+',()=>change(()=>entry.qty+=1)),['armor','shield'].includes(item?.category)?b(entry.equipped?'Снять':'Надеть',()=>change(()=>eq.items=setEquipped(items,entry,!entry.equipped))):null));})),card('Добавить предмет',row(searchInput,b('Искать',()=>{search=searchInput.value;render()})),picker,row(qty,b('Добавить',()=>addItem(false)),b('Купить',()=>addItem(true))),details('Свой предмет',row(customName,customWeight,b('Добавить',()=>{if(customName.value.trim())change(()=>items.push({id:null,custom:{weightLb:Math.max(0,Number(customWeight.value)||0)},name:customName.value.trim(),qty:1,source:'play'}))}))))];
+        card(`Снаряжение · ${fmtWeight(totalWeight(items)+P.coinWeight(coins))} / ${fmtWeight(carryCapacity(record.stats?.str, record.raceId))}`,...items.map((entry,i)=>{const item=itemById(entry.id);const baseOrig=entry.templateOriginalName?null:(item?.originalName||originalByNameEn.get(item?.nameEn)||null);const tpls=baseOrig?templatesForBase(baseOrig):[];const resolved=resolveInventoryItem(entry);const status=[resolved?itemStats(resolved):'',resolved?.group?ITEM_GROUPS[resolved.group]?.name:null,resolved?.damageType?`тип урона: ${resolved.damageType}`:null,resolved?.magicBonus&&resolved.category!=='shield'?`+${resolved.magicBonus}`:null,resolved?.attunement].filter(Boolean).join(' · ');return E('div','hs-item',E('div','hs-grow',E('strong','',entryName(entry)),E('small','hs-muted',status||(resolved?(resolved.catalogId?resolved.book:''):'Свой предмет')),resolved?.templateMeta?.appliesTo?E('small','hs-muted','Шаблон: '+resolved.templateMeta.appliesTo):null,
+           resolved?.catalogId ? b('Правила', event => showCompendiumEntry('items', resolved.catalogId, event.currentTarget)) : null),E('span','',`×${entry.qty}`),row(b('−',()=>change(()=>{entry.qty-=1;if(entry.qty<=0)items.splice(i,1); })),b('+',()=>change(()=>entry.qty+=1)),['armor','shield'].includes(resolved?.category)?b(entry.equipped?'Снять':'Надеть',()=>change(()=>eq.items=setEquipped(items,entry,!entry.equipped))):null,tpls.length?b('Применить шаблон / зачаровать',event=>openTemplatePicker(tpls,{baseItemOriginalName:baseOrig,qty:entry.qty},event.currentTarget,neu=>change(()=>{items[i]={...neu,equipped:entry.equipped};}))):null));})),card('Добавить предмет',row(searchInput,b('Искать',()=>{search=searchInput.value;render()})),picker,row(qty,b('Добавить',event=>addItem(false,event.currentTarget)),b('Купить',event=>addItem(true,event.currentTarget))),details('Свой предмет',row(customName,customWeight,b('Добавить',()=>{if(customName.value.trim())change(()=>items.push({id:null,custom:{weightLb:Math.max(0,Number(customWeight.value)||0)},name:customName.value.trim(),qty:1,source:'play'}))}))))];
       inventory=body;
     }
     if(overlay==='profile'){

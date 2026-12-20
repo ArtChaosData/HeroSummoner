@@ -38,6 +38,11 @@ function showEntry(kind, entry, opener) {
   const { body } = openRuleDialog(entry.name, opener);
   body.append(el('h2', {}, entry.name),
     el('p', { class: 'catalog-meta' }, [entry.originalName, entry.book, ...(entry.alternateBooks || [])].join(' · ')));
+  if (kind === 'items' && entry.isTemplate) {
+    body.append(el('p', { class: 'catalog-template' },
+      el('span', { class: 'catalog-template-badge' }, 'Шаблон'),
+      el('span', {}, entry.templateMeta?.appliesTo || '')));
+  }
   const spell = kind === 'spells' ? getSpellById(entry.gameId) : null;
   if (spell) {
     body.append(el('button', { type: 'button', class: 'btn btn-sm btn-ghost',
@@ -149,10 +154,26 @@ export async function renderCompendium(container, kind = 'classes', entryId) {
     const book = el('select', { 'aria-label': 'Книга', class: 'hs-input' },
       el('option', { value: '' }, 'Все книги'), ...books.map(name => el('option', { value: name }, name)));
     controls.append(search, book);
+    // Фильтры строятся из данных компендиума: если поле отсутствует у всех записей
+    // раздела, селект не рендерится (значения не хардкодятся).
+    const SOURCE_LABELS = { core: 'Основные правила', supplement: 'Дополнения', setting: 'Сеттинги', adventure: 'Приключения' };
+    const facet = (field, label, allLabel, labels) => {
+      const values = [...new Set(entries.map(row => row[field]).filter(Boolean))].sort(collator.compare);
+      if (!values.length) return null;
+      return el('select', { 'aria-label': label, class: 'hs-input' },
+        el('option', { value: '' }, allLabel),
+        ...values.map(value => el('option', { value }, labels?.[value] || value)));
+    };
+    const source = facet('sourceCategory', 'Источник', 'Все источники', SOURCE_LABELS);
+    const setting = facet('setting', 'Сеттинг', 'Все сеттинги');
+    if (source) controls.append(source);
+    if (setting) controls.append(setting);
     let offset = 0;
     function populate() {
       const query = norm(search.value.trim());
       const matches = entries.filter(row => (!book.value || booksOf(row).includes(book.value)) &&
+        (!source?.value || row.sourceCategory === source.value) &&
+        (!setting?.value || row.setting === setting.value) &&
         (!query || norm(row.name).includes(query) || norm(row.originalName).includes(query)));
       const visible = matches.slice(offset, offset + PAGE_SIZE);
       summary.textContent = matches.length
@@ -177,6 +198,8 @@ export async function renderCompendium(container, kind = 'classes', entryId) {
     const reset = () => { offset = 0; populate(); };
     search.addEventListener('input', reset);
     book.addEventListener('change', reset);
+    source?.addEventListener('change', reset);
+    setting?.addEventListener('change', reset);
     populate();
     if (entryId) {
       const entry = entries.find(row => row.catalogId === entryId);

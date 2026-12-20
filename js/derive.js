@@ -11,7 +11,7 @@ import {martialInitiativeBonus} from './martial-fixes.js';
  * ctx: { classId, subclassId, fightingStyle, items, stats, profs, raceName, subraceName }.
  * Тексты умений — дословно dnd.su (как было в create-new.js, v0.39).
  */
-import { armorClass, itemById, equipProfs } from './equipment.js';
+import { armorClass, equipProfs, isProficient, resolveInventoryItem } from './equipment.js';
 import { expansionRaceEdition } from './data/race-expansion.js';
 import { RACE_DESCRIPTIONS } from './data/race_descriptions.js';
 import { featSpeedBonus } from './feats-mech.js';
@@ -37,13 +37,18 @@ function armorClassRaw({ classId, subclassId, fightingStyle, items, stats, profs
   const race = expansionRaceEdition(raceName, raceSource, raceVariant);
   const natural = race?.naturalArmor;
   const equipped = natural?.armorAllowed === false
-    ? (items || []).map(entry => itemById(entry.id)?.category === 'armor' ? { ...entry, equipped: false } : entry)
+    ? (items || []).map(entry => resolveInventoryItem(entry)?.category === 'armor' ? { ...entry, equipped: false } : entry)
     : items;
   const acBase = armorClass(equipped, stats, profs);
+  const armorBonus = acBase.armor?.magicBonus ?? 0;
+  const shieldBonus = acBase.shield?.magicBonus ?? 0;
+  const armorText = armorBonus ? ` + магический доспех (${signNum(armorBonus)})` : '';
+  const shieldText = shieldBonus ? ` + магический щит (${signNum(shieldBonus)})` : '';
   const st = stats || {};
   const dexM = mod(st.dex), conM = mod(st.con), wisM = mod(st.wis);
-  const sh = acBase.shield ? 2 : 0;
-  const shTxt = sh ? ' + щит (+2)' : '';
+  const shieldBase = acBase.shield ? acBase.shield.acBonus || 2 : 0;
+  const sh = shieldBase + shieldBonus;
+  const shTxt = shieldBase ? ` + щит (${signNum(shieldBase)})${shieldText}` : '';
   const naturalValue = natural ? natural.base + (natural.attribute ? mod(st[natural.attribute]) : 0) + sh : null;
   const naturalOption = natural ? { ac: naturalValue, how: 'Природный доспех' + shTxt, src: 'Расовая черта.' } : null;
   const racialBonus = result => race?.armorBonus ? {
@@ -52,7 +57,7 @@ function armorClassRaw({ classId, subclassId, fightingStyle, items, stats, profs
     how: result.how + ` + расовая защита (+${race.armorBonus})`,
   } : result;
   if (acBase.armor) {
-    const r = { ac: acBase.ac, how: `${acBase.armor.name}${acBase.mamBonus ? ' + «Мастер средних доспехов» (+1)' : ''}${shTxt}`, src: 'Доспех надет — умения «без доспехов» не действуют.', base: acBase };
+    const r = { ac: acBase.ac + armorBonus + shieldBonus, how: `${acBase.armor.name}${acBase.mamBonus ? ' + «Мастер средних доспехов» (+1)' : ''}${armorText}${shTxt}`, src: 'Доспех надет — умения «без доспехов» не действуют.', base: acBase };
     if (acBase.mamBonus) r.src += ' «Мастер средних доспехов»: «Когда вы носите средний доспех, вы можете добавлять к КД 3, а не 2, если ваша Ловкость 16 или выше.»';
     if (fightingStyle === 'Оборона') {
       r.ac += 1; r.how += ' + «Оборона» (+1)';
@@ -79,7 +84,7 @@ function armorClassRaw({ classId, subclassId, fightingStyle, items, stats, profs
 export function armorClassFor(ctx, { noCompare = false } = {}) {
   const r = armorClassRaw(ctx);
   if (noCompare || !(r.base.armor || r.base.shield)) return r;
-  const cat = e => (e.custom ? null : itemById(e.id)?.category);
+  const cat = e => resolveInventoryItem(e)?.category;
   const without = cats => armorClassRaw({ ...ctx, items: (ctx.items || []).map(e => (cats.includes(cat(e)) ? { ...e, equipped: false } : e)) });
   const variants = [];
   if (r.base.armor) variants.push({ cats: ['armor'], label: 'без доспеха' });
@@ -93,6 +98,58 @@ export function armorClassFor(ctx, { noCompare = false } = {}) {
       text: `⚠️ КД ${worn} ${r.ac}, ${best.label} было бы ${best.c.ac}. ${best.c.src}` }] };
   }
   return r;
+}
+
+/**
+ * Сессия 3: бонус атаки оружием → { weapon, ability, abilityMod, proficient, pb, attackBonus, damageBonus, magic, magicBonus }
+ * или null (запись не резолвится). Характеристика: finesse — СИЛ/ЛОВ на выбор (max), дальнобойная группа
+ * (simple-ranged/martial-ranged) — ЛОВ, иначе СИЛ; метательное рукопашное оружие использует ту же
+ * характеристику, что и рукопашная атака. Владение → +бонус мастерства. magicBonus магического оружия
+ * (+1/+2/+3, шаблон «Weapon, +N») добавляется к бонусу попадания и урона, оружие помечается магическим.
+ */
+export function weaponAttackFor(ctx, entry) {
+  const rec = resolveInventoryItem(entry);
+  if (!rec) return null;
+  const st = ctx?.stats || {};
+  const strM = mod(st.str), dexM = mod(st.dex);
+  const props = new Set((rec.properties || []).map(p => (typeof p === 'string' ? p : p.id)));
+  const group = rec.group || '';
+  let ability, abilityMod;
+  if (props.has('finesse')) { ability = strM >= dexM ? 'str' : 'dex'; abilityMod = Math.max(strM, dexM); }
+  else if (group.includes('ranged')) { ability = 'dex'; abilityMod = dexM; }
+  else { ability = 'str'; abilityMod = strM; }
+  const proficient = isProficient(rec, ctx?.profs);
+  const pb = ctx?.pb || 0;
+  const magicBonus = rec.magicBonus || 0;
+  return {
+    weapon: rec.name, ability, abilityMod, proficient: !!proficient, pb,
+    attackBonus: abilityMod + (proficient ? pb : 0) + magicBonus,
+    damageBonus: magicBonus,
+    magic: magicBonus > 0, magicBonus,
+  };
+}
+
+/**
+ * Сессия 3: сопротивления урона от надетых предметов с choices.damageType
+ * (Доспех сопротивления, Кольцо сопротивления) → { types, items, needsAttunement }.
+ * Берётся только явный choices.damageType предмета (не damageType базы: у меча
+ * «рубящий» — это тип урона оружием, а не сопротивление). Состояние «настройки»
+ * в модели персонажа не хранится: предметам, требующим настройку, соответствие
+ * считается по факту надевания, а сама настройка возвращается в needsAttunement.
+ */
+export function resistanceTypesFor(ctx) {
+  const types = new Set();
+  const items = [];
+  let needsAttunement = false;
+  for (const e of ctx?.items || []) {
+    if (!e?.equipped || !e?.choices?.damageType) continue;
+    const r = resolveInventoryItem(e);
+    const type = e.choices.damageType;
+    types.add(type);
+    items.push({ name: r?.name || e.displayName || e.name || null, damageType: type, attunement: r?.attunement || null });
+    if (r?.attunement) needsAttunement = true;
+  }
+  return { types: [...types], items, needsAttunement };
 }
 
 /**
@@ -137,13 +194,15 @@ export function deriveCharacter(record) {
   const items = record.equipment?.items || [];
   const stats = record.stats || {};
   const profs = equipProfs(record.grants);
+  const level = record.level || (record.levels || []).length || 1;
+  const pb = Math.ceil(level / 4) + 1;
   const ctx = {
     classId: record.classId, subclassId: record.subclassId, fightingStyle: fightingStyleOf(record.grants),
     items, stats, profs, raceName: record.labels?.race || null, raceSource: record.raceSource, raceVariant: record.raceVariant, subraceName: record.labels?.subrace || null,
     feats: (record.grants || []).filter(g => g.pool === 'feat').map(g => g.value), // П9
+    pb, // Сессия 3: бонус мастерства для weaponAttackFor
   };
   const alert = (record.grants || []).some(g => g.pool === 'feat' && g.value === 'alert');
-  const level = record.level || (record.levels || []).length || 1;
   const ac=armorClassFor(ctx), bonus=infusionArmorBonus(record), speed=speedFor(ctx);
   if(bonus){ac.ac+=bonus;ac.how+=' + инфузии ('+signNum(bonus)+')';}
   if(activeArcaneArmor(record)){
@@ -154,7 +213,8 @@ export function deriveCharacter(record) {
     ac,
     speed,
     initiative: { value: mod(stats.dex) + (alert ? 5 : 0) + martialInitiativeBonus(record), alert },
-    pb: Math.ceil(level / 4) + 1,
+    pb,
+    resistances: resistanceTypesFor(ctx), // Сессия 3: сопротивления от надетых предметов
     ctx,
   };
 }

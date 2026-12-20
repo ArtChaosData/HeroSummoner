@@ -6,6 +6,8 @@
 .catalog-entry { display: grid; gap: .3rem; height: 100%; width: 100%; padding: .65rem .8rem; color: inherit; background: transparent; border: 1px solid var(--border, #343951); border-radius: .5rem; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .catalog-entry:hover, .catalog-entry:focus-visible { background: rgb(255 255 255 / 5%); }
 .catalog-meta { opacity: .8; }
+.catalog-template { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .35rem; }
+.catalog-template-badge { flex: none; padding: .1rem .5rem; border: 1px solid var(--accent, #6C63FF); border-radius: 999px; background: var(--accent-bg, rgba(108,99,255,.09)); color: var(--accent-soft, #9C96FF); font-size: .75rem; font-weight: 600; }
 .catalog-description { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; margin-top: 1rem; }
 .catalog-properties { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); gap: .3rem .6rem; }
 .catalog-properties dt { opacity: .8; }

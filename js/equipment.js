@@ -13,18 +13,118 @@ import { CLASS_START_EQUIP } from './data/class_starting_equipment.js';
 
 export { ITEMS, ITEM_GROUPS, WEAPON_PROPERTIES, ARMOR_RULES, CLASS_START_EQUIP };
 
+const normName = s => String(s || '').trim().toLowerCase().replace(/ё/g, 'е');
+const ITEM_BY_ID = new Map(ITEMS.map(i => [i.id, i]));
+const ITEM_BY_NAME_EN = new Map(ITEMS.map(i => [normName(i.nameEn), i]));
+const BY_NAME = new Map(ITEMS.map(i => [normName(i.name), i]));
+
+// Дубликаты originalName → одна запись: приоритет sourceCategory 'core', при равенстве — первая
+// (тот же образец, что CATALOG_BY_ORIGINAL в character.js; собранные экземпляры резолвятся по имени).
+const CATALOG_BY_ORIGINAL = new Map();
+for (const it of CATALOG_ITEMS) {
+  if (!it.originalName) continue;
+  const current = CATALOG_BY_ORIGINAL.get(it.originalName);
+  if (!current || (current.sourceCategory !== 'core' && it.sourceCategory === 'core')) CATALOG_BY_ORIGINAL.set(it.originalName, it);
+}
+const CATALOG_BY_ID = new Map(CATALOG_ITEMS.map(it => [it.id, it]));
+const BASE_ITEM_ALIASES = new Map([
+  ['Arrows', 'arrows-20'],
+  ['Blowgun Needles', 'blowgun-needles-50'],
+  ['Crossbow Bolts', 'crossbow-bolts-20'],
+  ['Sling Bullets', 'sling-bullets-20'],
+  ['Hide Armor', 'hide'],
+  ['Leather Armor', 'leather'],
+  ['Padded Armor', 'padded'],
+  ['Plate Armor', 'plate'],
+  ['Splint Armor', 'splint'],
+  ['Studded Leather Armor', 'studded-leather'],
+  ['Hand Crossbow', 'crossbow-hand'],
+  ['Heavy Crossbow', 'crossbow-heavy'],
+  ['Light Crossbow', 'crossbow-light'],
+]);
+
+// Категория по itemType для записей без базового предмета (B.1); '(none)'/'чудесный предмет'/… → null.
+const itemTypeCategory = type => ({
+  'щит': 'shield',
+  'доспех': 'armor', 'лёгкий доспех': 'armor', 'средний доспех': 'armor', 'тяжёлый доспех': 'armor',
+  'оружие': 'weapon', 'рукопашное оружие': 'weapon', 'дальнобойное оружие': 'weapon',
+  'боеприпасы': 'ammo', 'инструменты': 'tool', 'снаряжение': 'gear',
+}[type] || null);
+
+/**
+ * Базовый предмет по originalName (B.1), три ступени:
+ * 1) ITEMS по nameEn или проверенному соответствию; 2) linked-запись каталога → ITEMS;
+ * 3) unlinked-запись каталога — у неё нет ac/damage, категория по itemType (известное ограничение).
+ */
+function resolveBase(originalName) {
+  if (!originalName) return null;
+  const byEn = ITEM_BY_NAME_EN.get(normName(originalName));
+  if (byEn) return byEn;
+  const rec = CATALOG_BY_ORIGINAL.get(originalName);
+  const alias = ITEM_BY_ID.get(BASE_ITEM_ALIASES.get(originalName));
+  if (alias) {
+    // У базовых боеприпасов в ITEMS вес упаковки, а в компендиуме — одной штуки.
+    return alias.category === 'ammo' ? { ...alias, weightLb: rec?.weightLb ?? null } : alias;
+  }
+  if (!rec) return null;
+  if (rec.linked) return ITEM_BY_ID.get(rec.id) || null;
+  return { id: rec.id, name: rec.name, nameEn: rec.nameEn, weightLb: rec.weightLb ?? null, category: itemTypeCategory(rec.itemType), unlinkedBase: true };
+}
+
+/** Категория каталожной записи: linked → ITEMS; иначе базовый предмет (baseItemOriginalName) или itemType. */
+const catalogCategory = item => {
+  if (!item) return null;
+  if (item.linked) return ITEM_BY_ID.get(item.id)?.category ?? null;
+  return resolveBase(item.baseItemOriginalName)?.category ?? itemTypeCategory(item.itemType);
+};
+
 export const INVENTORY_CATALOG = CATALOG_ITEMS.map(item => ({
   ...item,
-  category: 'gear',
+  category: catalogCategory(item),
   costGp: null,
   cost: '—',
 }));
 const BY_ID = new Map([...ITEMS, ...INVENTORY_CATALOG.filter(item => !item.linked)].map(item => [item.id, item]));
-const normName = s => String(s || '').trim().toLowerCase().replace(/ё/g, 'е');
-const BY_NAME = new Map(ITEMS.map(i => [normName(i.name), i]));
 
 export const itemById = id => (id ? BY_ID.get(id) || null : null);
 export const itemByName = name => BY_NAME.get(normName(name)) || null;
+
+/**
+ * Резолвленный предмет инвентаря (B.2): характеристики базового предмета
+ * (КД, тип доспеха, урон, свойства, вес, категория) + эффекты шаблона
+ * (magicBonus, редкость, настройка) + choices.damageType.
+ * Принимает запись инвентаря (id — каталожный или ITEMS; templateOriginalName —
+ * собранный экземпляр) и возвращает null, если ни запись, ни база не найдены.
+ * Дубликаты originalName резолвятся в пользу sourceCategory 'core'.
+ */
+export function resolveInventoryItem(entry) {
+  if (!entry) return null;
+  const rec = (entry.id ? CATALOG_BY_ID.get(entry.id) : null)
+    || (entry.templateOriginalName ? CATALOG_BY_ORIGINAL.get(entry.templateOriginalName) : null)
+    || null;
+  const base = (rec?.linked ? ITEM_BY_ID.get(rec.id) : null)
+    || (entry.id ? ITEM_BY_ID.get(entry.id) : null)
+    || resolveBase(entry.baseItemOriginalName || rec?.baseItemOriginalName);
+  if (!rec && !base) return null;
+  const out = { ...(base || {}) };
+  if (rec) {
+    out.name = rec.name;
+    out.nameEn = rec.nameEn;
+    out.book = rec.book;
+    out.catalogId = rec.catalogId;
+    out.weightLb = (entry.templateOriginalName ? base?.weightLb ?? rec.weightLb : rec.weightLb ?? base?.weightLb) ?? null;
+    out.rarity = rec.rarity ?? null;
+    out.attunement = rec.attunement ?? null;
+    out.magicBonus = rec.magicBonus ?? rec.templateMeta?.magicBonus ?? null;
+    out.sourceCategory = rec.sourceCategory ?? null;
+    out.isTemplate = rec.isTemplate;
+    out.templateMeta = rec.templateMeta;
+    out.itemType = rec.itemType;
+    out.category = out.category ?? catalogCategory(rec);
+  }
+  if (entry.choices?.damageType) out.damageType = entry.choices.damageType;
+  return out;
+}
 
 // ─── Группы для вложенного выбора ─────────────────────────────────────────────
 // «любое простое оружие» = простое рукопашное + простое дальнобойное (таблица «Оружие», 96-arms).
@@ -307,8 +407,8 @@ export const BG_ITEM_REFS = {
 /** Вес одной единицы записи инвентаря (фнт.), null — неизвестен. */
 export function entryUnitWeight(e) {
   if (e.custom) return Number(e.custom.weightLb) || 0;
-  const it = itemById(e.id);
-  return it ? it.weightLb : null;
+  const it = e.templateOriginalName ? resolveInventoryItem(e) : itemById(e.id);
+  return it?.weightLb ?? null;
 }
 export function entryUnitCost(e) {
   if (e.custom) return Number(e.custom.costGp) || 0;
@@ -327,10 +427,10 @@ export function itemStats(it) {
     return [it.damageText && it.damageText !== '-' ? it.damageText : null, it.propertiesText || null].filter(Boolean).join(' · ');
   }
   if (it.category === 'armor') {
-    return [`КД ${it.acText}`, it.strReq ? `Сил ${it.strReq}` : null, it.stealthDisadv ? 'Скрытность: помеха' : null]
+    return [it.acText ? `КД ${it.acText}` : null, it.strReq ? `Сил ${it.strReq}` : null, it.stealthDisadv ? 'Скрытность: помеха' : null]
       .filter(Boolean).join(' · ');
   }
-  if (it.category === 'shield') return `КД ${it.acText}`;
+  if (it.category === 'shield') return it.acText ? `КД ${it.acText}` : '';
   return '';
 }
 
@@ -423,10 +523,22 @@ export function autoEquip(entries, profs, stats) {
 
 /** Надеть/снять: одновременно один доспех и один щит. */
 export function setEquipped(entries, entry, on) {
-  const cat = itemById(entry.id)?.category;
-  if (on) for (const e of entries) if (e !== entry && itemById(e.id)?.category === cat) e.equipped = false;
+  const category = resolveInventoryItem(entry)?.category;
+  if (on && (category === 'armor' || category === 'shield')) {
+    for (const other of entries) {
+      if (other !== entry && other.equipped && resolveInventoryItem(other)?.category === category) other.equipped = false;
+    }
+  }
   entry.equipped = !!on;
   return entries;
+}
+
+export function equippedArmor(entries) {
+  const worn = (entries || []).filter(entry => entry.equipped).map(resolveInventoryItem);
+  return {
+    armor: worn.find(item => item?.category === 'armor' && Number.isFinite(item.ac)) ?? null,
+    shield: worn.find(item => item?.category === 'shield') ?? null,
+  };
 }
 
 /**
@@ -446,9 +558,7 @@ export function smallHeavyWarning(entries, size) {
 
 export function armorClass(entries, stats, profs) {
   const dexMod = mod(stats?.dex);
-  const armorE = (entries || []).find(e => e.equipped && itemById(e.id)?.category === 'armor');
-  const shieldE = (entries || []).find(e => e.equipped && itemById(e.id)?.category === 'shield');
-  const armor = itemById(armorE?.id), shield = itemById(shieldE?.id);
+  const { armor, shield } = equippedArmor(entries);
   let ac = armorAC(armor, dexMod);
   // П10: «Мастер средних доспехов» (dnd.su): «Когда вы носите средний доспех, вы можете добавлять к КД 3, а не 2, если ваша Ловкость 16 или выше.»
   const mam = !!(profs?.mediumArmorMaster && armor?.dex === 'max2');

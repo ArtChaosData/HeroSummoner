@@ -131,9 +131,10 @@ export function selectedHexWeapon(record){
 export function validHexWeapon(record,item){
  return isHexblade(record)&&item?.category==='weapon'&&!item.properties?.some(p=>['two-handed','two_handed'].includes(p.id))&&isProficient(item,equipProfs(record.grants))===true;
 }
-export function hybridAttackAbility(record,item,defaultKey){
+export function hybridAttackAbility(record,item,defaultKey,weaponKey=null){
  const selected=selectedHexWeapon(record);
- if(validHexWeapon(record,item)&&[item.id,item.name].some(v=>norm(v)===norm(selected))){
+ const keys=weaponKey?[weaponKey]:[item.id,item.name];
+ if(validHexWeapon(record,item)&&keys.some(v=>norm(v)===norm(selected))){
    return mod(record.stats?.cha)>mod(record.stats?.[defaultKey])?'cha':defaultKey;
  }
  return defaultKey;

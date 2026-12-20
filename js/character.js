@@ -1,5 +1,6 @@
 import { EXPANSION_BACKGROUNDS } from './data/background-expansion.js';
 import { IMPORTED_RACES } from './data/race-imported.js';
+import { CATALOG_ITEMS } from './data/catalog-items.js';
 
 /**
  * HeroSummoner — Character model v1 (schemaVersion 5).
@@ -426,4 +427,64 @@ function migrateV2toV3(rec) {
     };
   }
   return { ...rec, schemaVersion: 3, grants, equipment, migrationWarnings: warnings, _wizardState: ws };
+}
+
+// ─── Собранные экземпляры предметов из шаблонов (compendium/items.json, сессия 1) ───
+//
+// Экземпляр в инвентаре: { id: null, qty, source, equipped?, name?,
+//   templateOriginalName: string,            — originalName шаблона (isTemplate: true),
+//   baseItemOriginalName?: string,           — выбранный базовый предмет (mode с base_item),
+//   choices: { damageType?: string },        — выбор типа урона (mode с damage_type),
+//   displayName: string }                    — автогенерируемое, может быть переопределено;
+//                                             name зеркалит displayName (старые экраны читают name).
+// Обычные предметы этих полей не имеют. Нормализация при загрузке (normalizeInventoryItem)
+// старые записи не трогает и идемпотентна.
+
+const CATALOG_BY_ORIGINAL = new Map();
+for (const it of CATALOG_ITEMS) {
+  if (!it.originalName) continue;
+  const current = CATALOG_BY_ORIGINAL.get(it.originalName);
+  if (!current || (current.sourceCategory !== 'core' && it.sourceCategory === 'core')) CATALOG_BY_ORIGINAL.set(it.originalName, it);
+}
+const catalogName = originalName => CATALOG_BY_ORIGINAL.get(originalName)?.name || originalName;
+
+/** Экземпляр собран из шаблона: есть templateOriginalName (непустая строка). */
+export const isAssembledItem = entry => !!entry && typeof entry === 'object'
+  && typeof entry.templateOriginalName === 'string' && entry.templateOriginalName.trim() !== '';
+
+/** Автогенерация имени: «Шаблон (Базовый предмет, Тип урона)» — локализованные имена из каталога. */
+export function assembledDisplayName(entry) {
+  const parts = [];
+  if (typeof entry.baseItemOriginalName === 'string' && entry.baseItemOriginalName) parts.push(catalogName(entry.baseItemOriginalName));
+  if (typeof entry.choices?.damageType === 'string' && entry.choices.damageType) parts.push(entry.choices.damageType);
+  const template = catalogName(entry.templateOriginalName);
+  return parts.length ? `${template} (${parts.join(', ')})` : template;
+}
+
+/** Создание экземпляра в инвентаре из шаблона. */
+export function makeAssembledItem(templateOriginalName, { baseItemOriginalName = null, damageType = null, qty = 1, source = 'custom', equipped = false } = {}) {
+  const entry = {
+    id: null, qty, source, equipped,
+    templateOriginalName: String(templateOriginalName).trim(),
+    choices: damageType ? { damageType: String(damageType) } : {},
+  };
+  if (baseItemOriginalName) entry.baseItemOriginalName = String(baseItemOriginalName);
+  entry.displayName = assembledDisplayName(entry);
+  entry.name = entry.displayName;
+  return entry;
+}
+
+/**
+ * Нормализация записи инвентаря при загрузке (IndexedDB / JSON-импорт).
+ * Обычные (и любые старые) записи возвращаются как есть; собранные — доукомплектовываются:
+ * choices → объект, displayName автогенерируется при отсутствии, name зеркалит displayName.
+ * Битые типы новых полей не чинятся (оставлены для отбраковки validateImport). Идемпотентно.
+ */
+export function normalizeInventoryItem(entry) {
+  if (!isAssembledItem(entry)) return entry;
+  const out = { ...entry };
+  if (out.choices == null) out.choices = {};
+  if (typeof out.displayName !== 'string' || !out.displayName.trim()) out.displayName = assembledDisplayName(out);
+  if (typeof out.displayName === 'string') out.name = out.displayName;
+  return out;
 }
