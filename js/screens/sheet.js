@@ -23,7 +23,11 @@ import { prepareLimit } from '../levelup.js';
 import { openLevelUp } from './levelup.js';
 import {artificerPanel} from './artificer-panel.js';
 import {infusionSpellAttackBonus,activeInfusions} from '../artificer.js';
-import {validHexWeapon,selectedHexWeapon,hybridAbilityCheckBonus} from '../hybrid-fixes.js';
+import {validHexWeapon,selectedHexWeapon,hybridAbilityCheckBonus,isTceBeast} from '../hybrid-fixes.js';
+import {subclassFeatureText,subclassVariants} from '../data/subclass-variants.js';
+import { FIND_FAMILIAR, hasChainPact, familiarForms, hasRangerCompanion, rangerForms, rangerVariant,
+  companionState, companionStats, selectCompanion, changeCompanionHp } from '../companions.js';
+import { openCompanionPicker, companionStatBlock, companionHpControls, combatMetrics } from '../companion-view.js';
 const stats={str:'Сила',dex:'Ловкость',con:'Телосложение',int:'Интеллект',wis:'Мудрость',cha:'Харизма'};
 const short={str:'СИЛ',dex:'ЛОВ',con:'ТЕЛ',int:'ИНТ',wis:'МДР',cha:'ХАР'};
 const skills={'Атлетика':'str','Акробатика':'dex','Ловкость рук':'dex','Скрытность':'dex','История':'int','Магия':'int','Природа':'int','Расследование':'int','Религия':'int','Восприятие':'wis','Выживание':'wis','Медицина':'wis','Проницательность':'wis','Уход за животными':'wis','Выступление':'cha','Запугивание':'cha','Обман':'cha','Убеждение':'cha'};
@@ -95,7 +99,7 @@ function openTemplatePicker(templates, preset, opener, apply) {
 export async function renderSheet(container,router,{id}={}){
   document.querySelector('.create-header-id')?.remove();document.querySelector('.app-header')?.classList.remove('app-header--create');const a=document.getElementById('header-actions');if(a)a.innerHTML='';
   let record=await DB.get(id);if(!record){container.replaceChildren(card('Персонаж не найден',b('← К списку',()=>router.navigate('/'))));return;}
-  let mobile='fight',actionTab = Object.keys(P.spellSlots(record)).length||['wizard','sorcerer','warlock','cleric','druid','bard'].includes(record.classId)?'magic':'weapons', defaultAction=['weapons','magic'].includes(record.play?.defaultAction)?record.play.defaultAction:actionTab, overlay='',bagPinned=false,bagReturnFocus=null,undoRecord=null,overlayOpener=null,hpCompact=false,hpManual=false, lastRoll='',rollMode='normal',search='',spellSearch='',spellFilter='';let writeQueue=Promise.resolve(); actionTab=defaultAction; mobile=actionTab==='magic'?'magic':'fight';
+  let mobile='fight',actionTab = Object.keys(P.spellSlots(record)).length||['wizard','sorcerer','warlock','cleric','druid','bard'].includes(record.classId)?'magic':'weapons', defaultAction=['weapons','magic','companions'].includes(record.play?.defaultAction)?record.play.defaultAction:actionTab, overlay='',bagPinned=false,bagReturnFocus=null,undoRecord=null,overlayOpener=null,hpCompact=false,hpManual=false, lastRoll='',rollMode='normal',search='',spellSearch='',spellFilter='';let writeQueue=Promise.resolve(); actionTab=defaultAction; mobile=actionTab==='magic'?'magic':'fight';
   let revision=record._revision, sequence=0, dirty=false, problem=null;
   const sheetHash=location.hash;
   const status=el('div',{class:'hs-save-status',role:'status','aria-live':'polite'});
@@ -237,11 +241,92 @@ export async function renderSheet(container,router,{id}={}){
     row(cancel, b('Применить', () => { dialog.close(); run(); }, 'hs-btn hs-primary')));
     cancel.focus();
   }
+  function chooseFamiliar(opener, perform) {
+    const saved = companionState(record, 'familiar');
+    openCompanionPicker({ record, kind: 'familiar', forms: familiarForms(record), opener,
+      selectedId: saved?.formId, selectedSpirit: saved?.spirit, onSelect: (form, spirit) => perform({ formId: form.id, spirit }) });
+  }
+  function finishFamiliar(choice) {
+    if (choice && selectCompanion(record, 'familiar', choice.formId, choice.spirit)) {
+      actionTab = 'companions';
+      mobile = 'fight';
+    }
+  }
+  function companionCard(kind, forms) {
+    const saved = companionState(record, kind);
+    const form = forms.find(entry => entry.id === saved?.formId);
+    const familiar = kind === 'familiar';
+    if (!form) return familiar ? null : card('Спутник следопыта', b('Выбрать спутника', event => {
+      openCompanionPicker({ record, kind, forms, opener: event.currentTarget,
+        onSelect: selected => change(() => selectCompanion(record, kind, selected.id)) });
+    }));
+    const stats = companionStats(record, kind, form);
+    const current = Math.min(saved.current ?? stats.hp, stats.hp);
+    const absent = familiar && (current === 0 || saved.dismissed);
+    const canAttack = current > 0 && (!familiar || (!absent && hasChainPact(record)));
+    return card((familiar ? 'Фамильяр' : 'Спутник') + ' · ' + stats.name,
+      companionHpControls(stats.name, current, stats.hp, saved.tempHp,
+        (delta, temporary) => change(() => changeCompanionHp(record, kind, delta, temporary)), absent),
+      familiar && current === 0 ? E('p','hs-muted','Фамильяр исчез. Примените «Поиск фамильяра» повторно.') : null,
+      familiar && current > 0 ? b(saved.dismissed ? 'Вернуть фамильяра' : 'Временно отозвать', () =>
+        change(() => { saved.dismissed = !saved.dismissed; })) : null,
+      familiar ? E('p','hs-muted',hasChainPact(record)
+        ? 'Договор цепи: пожертвуйте одной своей атакой, чтобы фамильяр совершил атаку реакцией.'
+        : 'Фамильяр может выполнять другие действия. Заклинание не позволяет ему атаковать.') : null,
+      companionStatBlock(stats, saved.spirit, {
+        showHp: false,
+        rollHintId: 'hs-companion-roll-hint-' + kind,
+        rollCheck: current > 0 && !absent ? (name, bonus, event) =>
+          d20(`${stats.name} · проверка «${name}»`, bonus, event) : null,
+        rollAttack: canAttack ? (name, bonus, event) => d20(`${stats.name} · ${name} · атака`, bonus, event) : null,
+        rollDamage: canAttack ? (name, formula, type) => {
+          const result = /^-?\d+$/.test(formula) ? { total: Number(formula), rolls: [] } : P.rollDice(formula);
+          if (result) displayRoll(`${stats.name} · ${name} · урон${type ? ` (${type})` : ''}`, { ...result, formula });
+        } : null
+      }));
+  }
   const scrollPositions=new Map();
   const spellCircles = new Map();
   const amount=value=>{const raw=String(value).trim();if(!/^\d+(?:\s*[+-]\s*\d+)*$/.test(raw))return null;const parts=raw.match(/[+-]?\s*\d+/g);return Math.max(0,Math.min(99999,parts.reduce((a,x)=>a+Number(x.replace(/\s/g,'')),0)));};
-  const displayRoll=(name,result)=>{if(!result)return;lastRoll=`${name}: ${result.total}  (${result.rolls.join(', ')}${result.bonus?` ${P.sign(result.bonus)}`:''})`;if(result.formula)lastRoll+=' · '+result.formula;const live=container.querySelector('.hs-roll-result');if(live){live.textContent=lastRoll;live.hidden=false;}toast(lastRoll);};
+  const displayRoll=(name,result)=>{if(!result)return;lastRoll=`${name}: ${result.total}`;if(result.rolls.length)lastRoll+=`  (${result.rolls.join(', ')}${result.bonus?` ${P.sign(result.bonus)}`:''})`;if(result.formula)lastRoll+=' · '+result.formula;const live=container.querySelector('.hs-roll-result');if(live){live.textContent=lastRoll;live.hidden=false;}toast(lastRoll);};
   const d20=(name,bonus=0,event,forcedDis=false,proficientCheck=false,forcedAdv=false)=>{let mode=event?.shiftKey&&!event?.altKey?'adv':event?.altKey&&!event?.shiftKey?'dis':event?.shiftKey&&event?.altKey?'normal':rollMode;const both=event?.shiftKey&&event?.altKey,adv=forcedAdv||mode==='adv'||both,dis=forcedDis||mode==='dis'||both;mode=adv===dis?'normal':adv?'adv':'dis';const rolls=[P.die(20)];if(mode!=='normal')rolls.push(P.die(20));const raw=mode==='adv'?Math.max(...rolls):mode==='dis'?Math.min(...rolls):rolls[0];const n=P.reliableRoll(record,raw,proficientCheck);displayRoll(n!==raw?name+' (Надёжный талант: '+raw+' → '+n+')':name,{rolls,bonus,total:n+bonus,formula:(mode==='adv'?'лучший из 2к20':mode==='dis'?'худший из 2к20':'1к20')+' '+P.sign(bonus)});return n;};
+  const weaponRolls = new Map();
+  function weaponRow({key, name, extras, modes, sideAction}) {
+    const state = weaponRolls.get(key) || { mode: 0, damageNext: false };
+    if (!modes[state.mode]) { state.mode = 0; state.damageNext = false; }
+    weaponRolls.set(key, state);
+    const metrics = E('div','');
+    const miss = b('Промах', () => { state.damageNext = false; paint(); roll.focus(); }, 'cls-rule-link hs-weapon-miss');
+    const roll = b('Атака', event => {
+      const mode = modes[state.mode];
+      if (state.damageNext && mode.damage != null) {
+        const result = typeof mode.damage === 'number'
+          ? { total: mode.damage, rolls: [], bonus: 0 }
+          : P.rollDice(mode.damage);
+        if (result && typeof mode.damage === 'string') result.formula = mode.damage.replace('d','к');
+        displayRoll(name + ' — урон', result);
+        state.damageNext = false;
+      } else {
+        d20(name + ' — атака', mode.attack, event, mode.disadvantage);
+        state.damageNext = mode.damage != null;
+      }
+      paint();
+    }, 'hs-btn hs-primary hs-weapon-roll', { 'data-testid': 'weapon-roll' });
+    function paint() {
+      const mode = modes[state.mode];
+      const damage = mode.damage == null ? '—' : String(mode.damage).replace('d','к');
+      metrics.replaceChildren(combatMetrics({ attack: P.sign(mode.attack), damage }));
+      const label = state.damageNext && mode.damage != null ? 'Урон' : 'Атака';
+      roll.textContent = label;
+      roll.setAttribute('aria-label', label + ' · ' + name);
+      miss.hidden = label === 'Атака';
+    }
+    const picker = modes.length > 1 ? select('Способ атаки · ' + name, modes.map(({label},index) => [String(index),label]), String(state.mode)) : null;
+    picker?.addEventListener('change', () => { state.mode = Number(picker.value); state.damageNext = false; paint(); });
+    paint();
+    return E('div','hs-item hs-weapon-card',E('div','hs-weapon-info',E('strong','',name),extras ? E('small','hs-muted',extras) : null,
+      picker || sideAction ? E('div','hs-weapon-options',picker,sideAction) : null, metrics, miss), roll);
+  }
   const render=()=>{
     const p=P.initPlay(record),c=legacyView(record),lvl=characterLevel(record),d=deriveCharacter(record),pb=d.pb,m=k=>P.mod(record.stats?.[k]),hp=record.hp;
     const initiative=d.initiative.value+P.halfCheckBonus(record,'dex');const armor=P.armorRestrictions(record);const disadv=(key,skill)=>P.armorDisadvantage(record,key,skill);
@@ -294,29 +379,33 @@ export async function renderSheet(container,router,{id}={}){
     {
       const death=hp.current===0?card(p.dead?'Персонаж погиб':p.stable?'Стабилизирован':'Спасброски от смерти',row(E('span','hs-positive-label',`Успехи ${p.deathSuccess}/3`),E('span','hs-danger-label',`Провалы ${p.deathFailure}/3`)),!p.dead&&!p.stable?row(b('Бросить к20',()=>{const n=P.die(20);displayRoll('Спасбросок от смерти',{rolls:[n],bonus:0,total:n});change(()=>P.deathSave(record,n))}),b('Успех',()=>change(()=>P.deathSave(record,10))),b('Провал',()=>change(()=>P.deathSave(record,9))),b('Крит. урон',()=>change(()=>P.damage(record,1,true)))):null,b('Сбросить статус (решение мастера)',()=>{if(window.confirm('Сбросить смерть/стабилизацию?'))change(p=>{p.dead=p.stable=false;p.deathFailure=p.deathSuccess=0;})})):null;
       const attacks=(record.equipment?.items||[]).map(entry=>P.inventoryWeapon(entry)).filter(Boolean);
-      const unarmed=P.unarmedAttack(record);const unarmedDamage=unarmed.damage?`${unarmed.damage}${P.sign(unarmed.damageBonus)}`:String(Math.max(0,1+unarmed.damageBonus));const atkRows=[E('div','hs-item',E('strong','','Безоружный удар'),row(b(P.sign(unarmed.bonus),e=>d20('Безоружный удар',unarmed.bonus,e,disadv(record.classId==='monk'&&m('dex')>m('str')&&!armor.untrained?'dex':'str'))),b(`Урон ${unarmedDamage}`,()=>{if(unarmed.damage)displayRoll('Безоружный удар — урон',P.rollDice(unarmedDamage));else toast(`Урон: ${unarmedDamage}`)})))];
+      const unarmed=P.unarmedAttack(record);
+      const withBonus = (dice, bonus) => dice && dice !== '-' ? dice + (bonus ? P.sign(bonus) : '') : null;
+      const unarmedDamage = withBonus(unarmed.damage, unarmed.damageBonus) ?? Math.max(0,1+unarmed.damageBonus);
+      const unarmedAbility = record.classId==='monk'&&m('dex')>m('str')&&!armor.untrained?'dex':'str';
+      const atkRows=[weaponRow({ key:'unarmed', name:'Безоружный удар', extras:'Дробящий урон',
+        modes:[{ attack:unarmed.bonus, damage:unarmedDamage, disadvantage:disadv(unarmedAbility) }] })];
       const naturalAttack = edition?.naturalAttack;
       if (naturalAttack) {
         const die = Number(String(unarmed.damage || '').match(/[dк](\d+)/i)?.[1]) || 0;
         const racialDie = Number(naturalAttack.damage.slice(2));
-        const damage = `1d${Math.max(die, racialDie)}${P.sign(unarmed.damageBonus)}`;
-        const ability = record.classId === 'monk' && m('dex') > m('str') && !armor.untrained ? 'dex' : 'str';
-        atkRows.push(E('div','hs-item',
-          E('div','hs-grow',E('strong','',naturalAttack.name),E('small','hs-muted',naturalAttack.type)),
-          row(b(`Атака ${P.sign(unarmed.bonus)}`, e => d20(naturalAttack.name, unarmed.bonus, e, disadv(ability))),
-            b(`Урон ${damage.replace('d','к')}`, () => displayRoll(naturalAttack.name + ' — урон', P.rollDice(damage))))));
+        const damage = withBonus(`1к${Math.max(die, racialDie)}`, unarmed.damageBonus);
+        atkRows.push(weaponRow({ key:'natural', name:naturalAttack.name, extras:naturalAttack.type,
+          modes:[{ attack:unarmed.bonus, damage, disadvantage:disadv(unarmedAbility) }] }));
       }
-      for(const w of attacks.filter((x,n,a)=>record.classId==='artificer'||a.findIndex(y=>y.key===x.key)===n)){
+      for(const [index,w] of attacks.filter((x,n,a)=>record.classId==='artificer'||a.findIndex(y=>y.key===x.key)===n).entries()){
         const {entry}=w,i=w.item;
         const atk=P.weaponAttack(record,i,{entry}),base=P.weaponAttack(record,i,{otherWeapon:true,entry}),two=P.weaponAttack(record,i,{hands:2,entry});
-        const bonus=P.sign(base.damageBonus),duelBonus=P.sign(atk.damageBonus),twoBonus=P.sign(two.damageBonus);
-        const dmg=(label,dice,mod)=>b(label,()=>displayRoll(w.name+' — урон',P.rollDice(dice+mod)));const hex=validHexWeapon(record,i),selectedHex=hex&&(w.key.startsWith('template:')?[w.key]:[i.id,i.name]).includes(selectedHexWeapon(record));
-        atkRows.push(E('div','hs-item',E('div','hs-grow',E('strong','',w.name+(activeInfusions(record).some(x=>x.key===entry.artificerKey)?' · инфузия':'')),E('small','hs-muted',`${i.damageType||''}${atk.proficient?' · владение':' · без владения'}${disadv(atk.abilityKey)?' · помеха':''}`)),row(
-          hex?b(selectedHex?'Оружие проклятия ✓':'Назначить оружием проклятия',()=>{if(selectedHex||window.confirm('Смена выбранного оружия возможна после продолжительного отдыха. Подтверждаете?'))change(p=>p.hexWeapon=selectedHex?'':w.key)},'hs-btn',{'aria-pressed':String(selectedHex)}):null,
-            b(`Атака ${P.sign(atk.bonus)}`,e=>d20(w.name,atk.bonus,e,disadv(atk.abilityKey))),
-          i.damage&&i.damage!=='-'?dmg(i.damage+bonus,i.damage,bonus):E('span','hs-muted','Без урона'),
-          atk.dueling&&i.damage&&i.damage!=='-'?dmg('Дуэлянт (одно оружие) '+i.damage+duelBonus,i.damage,duelBonus):null,
-          i.properties?.find(prop=>prop.id==='versatile')?.damage?dmg('Двумя руками '+i.properties.find(prop=>prop.id==='versatile').damage+twoBonus,i.properties.find(prop=>prop.id==='versatile').damage,twoBonus):null)));
+        const mode = (label, stats, dice) => ({label, attack:stats.bonus, damage:withBonus(dice,stats.damageBonus), disadvantage:disadv(stats.abilityKey)});
+        const modes = [mode('Обычная атака',base,i.damage)];
+        if (atk.dueling && i.damage && i.damage !== '-') modes.push(mode('Дуэлянт (одно оружие)',atk,i.damage));
+        const versatile = i.properties?.find(prop=>prop.id==='versatile')?.damage;
+        if (versatile) modes.push(mode('Двумя руками',two,versatile));
+        const hex=validHexWeapon(record,i),selectedHex=hex&&(w.key.startsWith('template:')?[w.key]:[i.id,i.name]).includes(selectedHexWeapon(record));
+        const extras = [i.damageType, i.propertiesText, atk.proficient ? 'Владение' : 'Без владения',
+          disadv(atk.abilityKey) ? 'Помеха' : null, activeInfusions(record).some(x=>x.key===entry.artificerKey) ? 'Инфузия' : null].filter(Boolean).join(' · ');
+        const sideAction = hex ? b(selectedHex?'Оружие проклятия ✓':'Назначить оружием проклятия',()=>{if(selectedHex||window.confirm('Смена выбранного оружия возможна после продолжительного отдыха. Подтверждаете?'))change(p=>p.hexWeapon=selectedHex?'':w.key)},'hs-btn',{'aria-pressed':String(selectedHex)}) : null;
+        atkRows.push(weaponRow({ key:'weapon:'+w.key+(record.classId==='artificer' ? ':'+(entry.artificerKey || index) : ''), name:w.name, extras, modes, sideAction }));
       }
       const hitDice=P.HIT_DICE[record.classId]||8;
       body=[card('Боевые проверки',row(b(`Инициатива ${P.sign(initiative)}`,()=>d20('Инициатива',initiative)),b(p.inspiration?'Вдохновение ✓':'Вдохновение',()=>change(p=>p.inspiration=!p.inspiration),`hs-btn ${p.inspiration?'hs-positive':''}`))),death,card('Атаки',...atkRows),card('Отдых и кости хитов',row(E('span','',`${Math.max(0,lvl-p.usedHitDice)} / ${lvl} к${hitDice}`),b('Потратить кость',()=>{if(p.usedHitDice>=lvl||!P.canSpendHitDie(record))return;const r=P.rollDice(`1d${hitDice}${P.sign(m('con'))}`);r.total=P.hitDieHealing(record,r.rolls[0]);r.bonus=r.total-r.rolls[0];change(q=>{q.usedHitDice++;P.heal(record,r.total)});displayRoll('Кость хитов',r)},'hs-btn',p.usedHitDice>=lvl||!P.canSpendHitDie(record)?{disabled:true}:{})),row(b('Короткий отдых',()=>change(()=>{if(!P.rest(record))toast('Для отдыха на 0 хитах сначала стабилизируйте персонажа.','error')})),b('Продолжительный отдых',()=>{if(window.confirm('Подтвердите завершённый продолжительный отдых (не чаще одного за 24 часа). Восстановить хиты, ячейки и ресурсы?'))change(()=>{if(!P.rest(record,true,{nourished:!p.exhaustion||window.confirm('Персонаж ел и пил во время отдыха? Снять один уровень истощения?')}))toast('Для продолжительного отдыха нужен хотя бы 1 хит.','error')})}))),roller];
@@ -339,6 +428,10 @@ export async function renderSheet(container,router,{id}={}){
       const profile=P.spellProfile(record.classId,record.labels?.subclass),slots=P.spellSlots(record),classStat=profile?.[1];const spellState=P.spellPreparation(record);const spellGrants=spellState.grants.map(g=>({...g,value:Number(g.value)}));const fixed=spellState.fixed;
       const known=new Map(spellGrants.map(g=>[g.value,getSpellById(g.value)]).filter(([,s])=>s));const preparedClass=profile&&['prepared','book'].includes(profile[0]);const innate=new Set(spellGrants.filter(g=>['race','subrace','feat'].includes(g.source?.type)).map(g=>g.value));const classKnown=new Set(spellState.classGrants.filter(g=>g.slot!=='ranger_awareness').map(g=>Number(g.value)));let prepared=spellState.prepared;const maxLevel=Math.max(0,...Object.keys(slots).map(Number));const preparationMax=prepareLimit(record);
       if(preparedClass&&profile[0]==='prepared')for(const s of SPELLS.filter(s=>s.level>0&&s.level<=maxLevel&&(s.classes?.includes(c.class)||(record.classVariant==='tce'&&s.classesTce?.includes(c.class))))){known.set(s.id,s);classKnown.add(s.id);}
+      if (hasChainPact(record)) {
+        const familiar = getSpellById(FIND_FAMILIAR);
+        if (familiar) { known.set(familiar.id, familiar); classKnown.add(familiar.id); }
+      }
       prepared=prepared.filter(id=>classKnown.has(id));
       const slotRows=Object.entries(slots).map(([k,max])=>{const used=count(p.slotsUsed[k],max);return E('div','hs-slot-chip',E('span','hs-muted',`Круг ${k}: ${max-used} / ${max}${record.classId==='warlock'?' · короткий отдых':''}`),E('div','hs-slot-dots',...Array.from({length:max},(_,i)=>b(i<max-used?'◆':'◇',()=>change(p=>p.slotsUsed[k]=i<max-used?Math.min(max,used+1):Math.max(0,used-1)),'hs-slot-dot',{'aria-label':`${i<max-used?'Потратить':'Вернуть'} ячейку ${k} круга`}))));});
       const srch=txt('Поиск заклинаний',spellSearch);srch.addEventListener('change',()=>{spellSearch=srch.value;render()});
@@ -346,6 +439,8 @@ export async function renderSheet(container,router,{id}={}){
         !spellSearch || spell.name.toLowerCase().includes(spellSearch.toLowerCase()));
       const ritualClasses = new Set(['bard', 'cleric', 'druid', 'artificer', 'wizard']);
       function renderSpell(spell, preparing) {
+        const finding = spell.id === FIND_FAMILIAR;
+        const castWithForm = (opener, run) => finding ? chooseFamiliar(opener, run) : run();
         const eligible = classKnown.has(spell.id);
         const ready = eligible && (!preparedClass || spell.level === 0 || fixed.has(spell.id) || prepared.includes(spell.id));
         const options = Object.keys(slots).filter(circle =>
@@ -354,12 +449,14 @@ export async function renderSheet(container,router,{id}={}){
           Number(g.value) === spell.id && g.slot === 'arcanum');
         const innateModes = !preparing && innate.has(spell.id) ? P.innateSpellModes(record, spell.id) : [];
         const accessibleName = action => action + ': ' + spell.name;
-        const cast = circle => {
-          if (!armor.canCast || !ready || !options.includes(String(circle))) return;
+        const cast = (circle, choice) => {
+          if (!P.armorRestrictions(record).canCast || !ready || !options.includes(String(circle)) ||
+              (P.initPlay(record).slotsUsed[circle] ?? 0) >= (P.spellSlots(record)[circle] ?? 0)) return;
           const { damageFormula } = spellDisplay(spell, lvl, Number(circle));
           change(play => {
             play.slotsUsed[circle] = count(play.slotsUsed[circle], slots[circle]) + 1;
             if (spell.concentration) play.concentration = spell.name;
+            finishFamiliar(choice);
           });
           if (p.spellDice === 'digital' && damageFormula) {
             displayRoll(spell.name + ' · урон', P.rollDice(damageFormula));
@@ -367,12 +464,23 @@ export async function renderSheet(container,router,{id}={}){
             toast(spell.name + ' · потрачена ячейка ' + circle + '-го круга');
           }
         };
+        const canRitual = eligible && spell.ritual && ((ritualClasses.has(record.classId) && (ready || profile?.[0] === 'book')) || (finding && hasChainPact(record)));
+        const ritual = choice => {
+          if (!P.armorRestrictions(record).canCast) return;
+          if (choice || spell.concentration) change(play => {
+            if (spell.concentration) play.concentration = spell.name;
+            finishFamiliar(choice);
+          });
+          toast(spell.name + ' · ритуал');
+        };
         function openDetails(opener) {
           const actions = [];
           const addAction = (label, run, disabled = false) => actions.push(b(label, event => {
             applySpell(spell, event.currentTarget, () => {
-              run();
-              if (!opener.isConnected) dialog.close();
+              castWithForm(event.currentTarget, choice => {
+                run(choice);
+                if (!opener.isConnected && dialog.open) dialog.close();
+              });
             });
           }, 'hs-btn', disabled ? { disabled: true } : {}));
           if (!preparing) {
@@ -390,24 +498,21 @@ export async function renderSheet(container,router,{id}={}){
                 }), !armor.canCast || p.resourcesUsed[awareKey]);
             }
             for (const mode of P.casterSpellModes(record, spell.id)) {
-              addAction(mode.label, () => change(() => P.castCasterSpell(record, spell.id, mode.key)), !armor.canCast || mode.disabled);
+              addAction(mode.label, choice => change(() => {
+                if (P.armorRestrictions(record).canCast && P.castCasterSpell(record, spell.id, mode.key)) finishFamiliar(choice);
+              }), !armor.canCast || mode.disabled);
             }
             for (const mode of innateModes) {
               if (spell.level === 0 && !spell.concentration) continue;
               const label = mode.ritual ? 'Ритуал' : mode.manual ? 'Применить вручную'
                 : spell.level === 0 ? 'Отметить концентрацию'
                   : mode.used ? 'Израсходовано' : 'Применить без ячейки (' + mode.castLevel + ' круг)';
-              addAction(mode.label + ': ' + label, () => {
+              addAction(mode.label + ': ' + label, choice => {
                 if (mode.manual && !window.confirm('Проверьте условия применения по описанию источника.')) return;
-                change(() => P.castInnate(record, spell.id, mode.key));
+                change(() => { if (P.castInnate(record, spell.id, mode.key)) finishFamiliar(choice); });
               }, !armor.canCast || mode.limited && mode.used);
             }
-            if (eligible && spell.ritual && ritualClasses.has(record.classId) && (ready || profile?.[0] === 'book')) {
-              addAction('Ритуал', () => {
-                if (spell.concentration) change(play => play.concentration = spell.name);
-                toast(spell.name + ' · ритуал');
-              }, !armor.canCast);
-            }
+            if (canRitual) addAction('Ритуал', ritual, !armor.canCast);
           }
           const dialog = openSpellRules(spell, opener, { actions });
         }
@@ -448,11 +553,13 @@ export async function renderSheet(container,router,{id}={}){
           if (options.length > 1) actions.push(slot);
           updateBrief(options[0]);
           actions.push(b('Применить заклинание', event => applySpell(spell, event.currentTarget,
-            () => cast(slot.value)), 'hs-btn hs-primary hs-spell-apply', {
+            () => castWithForm(event.currentTarget, choice => cast(slot.value, choice))), 'hs-btn hs-primary hs-spell-apply', {
             'aria-label': accessibleName('Применить заклинание'),
             ...(!armor.canCast || !options.length ? { disabled: true } : {}),
           }));
         }
+        if (!preparing && finding && canRitual) actions.push(b('Призвать ритуалом', event => castWithForm(event.currentTarget, ritual), 'hs-btn',
+          { 'aria-label': accessibleName('Призвать ритуалом'), ...(!armor.canCast ? { disabled: true } : {}) }));
         if (!preparing && spell.level === 0 && ready && spell.concentration) {
           actions.push(b('Применить заклинание', event => applySpell(spell, event.currentTarget,
             () => change(play => play.concentration = spell.name)), 'hs-btn hs-primary hs-spell-apply', {
@@ -463,24 +570,25 @@ export async function renderSheet(container,router,{id}={}){
         const concentrating = !preparing && spell.concentration && p.concentration === spell.name;
         const badges = [
           spell.ritual ? 'Ритуал' : '',
+          finding && hasChainPact(record) ? 'Договор цепи' : '',
           innateModes.length ? 'Расовое умение или черта' : '',
         ].filter(Boolean);
         if (!preparing && innateModes.length && spell.level > 0 && !ready) {
           actions.push(E('span', 'hs-muted', 'Применение через «Подробнее»'));
         }
         return E('article', 'hs-spell-row' + (concentrating ? ' is-concentrating' : ''),
-          E('div', 'hs-spell-main',
-            E('div', 'hs-spell-heading', E('strong', '', spell.name),
+          E('div', 'hs-spell-heading',
+            E('strong', '', spell.name),
+            E('div', 'hs-spell-actions',
               b('Подробнее', event => openDetails(event.currentTarget), 'cls-rule-link',
-                { 'aria-label': accessibleName('Подробнее'), 'aria-haspopup': 'dialog' })),
-            metrics),
+                { 'aria-label': accessibleName('Подробнее'), 'aria-haspopup': 'dialog' }), ...actions)),
+          metrics,
           concentrating || badges.length ? E('div', 'hs-spell-status',
             concentrating ? pill('Концентрация активна', 'active-concentration') : null,
             concentrating ? b('Снять концентрацию', () => change(play => play.concentration = ''),
               'cls-rule-link', { 'aria-label': accessibleName('Снять концентрацию') }) : null,
             ...badges.map(text => pill(text, 'status'))) : null,
-          effect,
-          actions.length ? E('div', 'hs-spell-actions', ...actions) : null);
+          effect);
       }
       const shown = [...known.values()].filter(spell => innate.has(spell.id) || !preparedClass || spell.level === 0 ||
         fixed.has(spell.id) || prepared.includes(spell.id) || classKnown.has(spell.id) && profile?.[0] === 'book' && spell.ritual);
@@ -601,11 +709,15 @@ export async function renderSheet(container,router,{id}={}){
       const levelOneSub = SUBCLASS_LVL1_FEATURES[record.subclassId];
       for (const entry of levelOneSub?.features || []) addFeature(entry.title, entry.paras, 'Подкласс');
       const sub = SUBCLASS_FEATURES[c.class]?.[c.subclass];
+      // Сессия 14: «Повелитель зверей» показывает умение только своего варианта спутника.
+      const beast = record.classId === 'ranger' && c.subclass === 'Повелитель зверей';
+      const edition = subclassVariants(c.subclass).find(v => v.id === record.subclassVariant);
       if (sub) for (let l = 1; l <= lvl; l++) for (const name of sub.features?.[l] || []) {
-        const description = sub.descriptions?.[name];
+        if (beast && (isTceBeast(record) ? name === 'СПУТНИК СЛЕДОПЫТА' : name === 'Первичный спутник')) continue;
+        const description = subclassFeatureText(record, c.subclass, name, sub.descriptions?.[name]);
         const text = sub.summary && description
           ? description + '\nСитуативные условия, цели и эффекты учитываются вручную.' : description;
-        addFeature(name, text, 'Подкласс');
+        addFeature(name, text, edition ? 'Подкласс · ' + edition.label : 'Подкласс');
       }
       const bg = BG_FEATURES[record.backgroundFeature?.from || c.background];
       if (bg) addFeature(bg.title, bg.paras || bg.text, 'Предыстория');
@@ -788,9 +900,16 @@ export async function renderSheet(container,router,{id}={}){
     const skillsPane=marked(E('div','hs-skill-group',...ability),'sheet-skills');skillsPane.dataset.scrollZone='skills';const left=column('left','sheet-left',hpPanel,skillsPane);
     const middle=column('center','sheet-center',marked(feature[0],'sheet-features'),
       artificerPanel(record,{E,b,num,select,card,row,details,change,rollDice:P.rollDice}));
-    const rightTabs=E('div','hs-action-tabs',b('Оружие',()=>{actionTab='weapons';mobile='fight';render()},`hs-action-tab ${actionTab==='weapons'?'active':''}`,{'aria-pressed':String(actionTab==='weapons')}),b('Заклинания',()=>{actionTab='magic';mobile='magic';render()},`hs-action-tab ${actionTab==='magic'?'active':''}`,{'aria-pressed':String(actionTab==='magic')}),b(defaultAction===actionTab?'★':'☆',()=>{defaultAction=actionTab;change(p=>p.defaultAction=actionTab)},'hs-btn hs-default',{'aria-pressed':String(defaultAction===actionTab),'aria-label':defaultAction===actionTab?'Эта вкладка открывается первой':'Открывать эту вкладку первой',title:defaultAction===actionTab?'Эта вкладка открывается первой':'Нажмите, чтобы открывать эту вкладку первой'}));
+    const rangerCard = hasRangerCompanion(record) ? companionCard('ranger', rangerForms(rangerVariant(record))) : null;
+    const familiarCard = companionCard('familiar', familiarForms(record));
+    const hasCompanions = Boolean(rangerCard || familiarCard);
+    if (!hasCompanions && actionTab === 'companions') actionTab = 'weapons';
+    const actionTabs = [['weapons','Оружие'], ['magic','Заклинания'], ...(hasCompanions ? [['companions','Фамильяр']] : [])];
+    const rightTabs=E('div','hs-action-tabs',...actionTabs.map(([key,label])=>b(label,()=>{actionTab=key;mobile=key==='magic'?'magic':'fight';render()},`hs-action-tab ${actionTab===key?'active':''}`,{'aria-pressed':String(actionTab===key)})),b(defaultAction===actionTab?'★':'☆',()=>{defaultAction=actionTab;change(p=>p.defaultAction=actionTab)},'hs-btn hs-default',{'aria-pressed':String(defaultAction===actionTab),'aria-label':defaultAction===actionTab?'Эта вкладка открывается первой':'Открывать эту вкладку первой',title:defaultAction===actionTab?'Эта вкладка открывается первой':'Нажмите, чтобы открывать эту вкладку первой'}));
     const weapons=marked(battle[2],'sheet-weapons');weapons.hidden=actionTab!=='weapons';const spells=marked(magic[0],'sheet-magic');spells.hidden=actionTab!=='magic';
-    const right = column('right', 'sheet-right', rightTabs, weapons, spells);
+    const companions = hasCompanions ? marked(E('section', 'hs-companions', ...[rangerCard,familiarCard].filter(Boolean)), 'sheet-companions') : null;
+    if (companions) companions.hidden = actionTab !== 'companions';
+    const right = column('right', 'sheet-right', rightTabs, weapons, spells, companions);
     const inlineInventory = bagVisible() ? [] : inventory;
     const equipment = column('equipment', 'sheet-equipment', ...inlineInventory);
     const grid=E('div','hs-body hs-workspace',left,middle,right,equipment);grid.dataset.mobile=mobile;

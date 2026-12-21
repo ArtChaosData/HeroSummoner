@@ -70,7 +70,11 @@ export function validateImport(input, {skipPortraits=false}={}) {
   if (!Array.isArray(chars)||!chars.length||chars.length>1000) throw Error('Не найден список персонажей либо он слишком большой.');
   const numbers = x => object(x) && Object.values(x).every(n=>int(n,0,999999999));
   const validGrants = a => Array.isArray(a) && a.every(g=>object(g)&&object(g.source)&&texts(g.source.type)&&texts(g.pool)&&(texts(g.value)||Number.isFinite(g.value)));
+  const validCompanions = entries => entries == null || object(entries) && Object.entries(entries).every(([kind, entry]) =>
+    ['ranger','familiar'].includes(kind) && object(entry) && texts(entry.formId) && int(entry.current,0,999999999)
+    && optionalText(entry.spirit) && (entry.dismissed == null || typeof entry.dismissed === 'boolean'));
   const validPlay = p => object(p)
+    && validCompanions(p.companions)
     && ['tempHp','deathSuccess','deathFailure','usedHitDice','exhaustion','experience'].every(k=>p[k]==null||int(p[k],0,999999999))
     && ['notes','concentration'].every(k=>optionalText(p[k]))
     && ['stable','dead','inspiration'].every(k=>p[k]==null||typeof p[k]==='boolean')

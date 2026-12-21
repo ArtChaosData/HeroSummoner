@@ -31,7 +31,8 @@ import * as FM from '../feats-mech.js'; // П9: механика черт аль
 import { RACE_TRAITS } from '../data/race_traits.js';
 import { CLASS_DESCRIPTIONS, CLASS_ORDER } from '../data/class_descriptions.js';
 import { CLASS_FEATURES, featureName, isOptionalFeature } from '../data/class_features.js';
-import { SUBCLASS_DESCRIPTIONS } from '../data/subclass_descriptions.js';
+import { SUBCLASS_PREVIEWS as SUBCLASS_DESCRIPTIONS } from '../data/subclass_descriptions.js';
+import { versionedSubclassRule } from '../data/subclass-variants.js';
 import { SUBCLASS_FEATURES } from '../data/subclass_features.js';
 import { SOURCES } from '../data/sources.js';
 import {
@@ -268,12 +269,7 @@ function buildLanding(st, go) {
         ),
       ),
 
-      el('div', { class: 'cnew-landing-cta' }, ctaBtn,
-        allDone ? null : el('section', {class:'cnew-cta-hint'}, el('h3', {}, 'Что осталось'),
-          !conceptDone ? el('button', {class:'btn btn-ghost btn-sm', onClick:()=>go('concept')}, 'Концепт · ' + missingConcept(st).join(', ')) : null,
-          ...(!mechDone ? mechanicBlockers(st,true).map(step =>
-            el('button', {class:'btn btn-ghost btn-sm', onClick:()=>{ st.mecStep=step.id; scheduleSave(st); go('mechanics'); }},
-              step.label + (step.missing.length ? ' · ' + step.missing.join(', ') : ''))) : []))),
+      el('div', { class: 'cnew-landing-cta' }, ctaBtn),
       restartBtn,
     ),
   );
@@ -362,7 +358,6 @@ function buildConcept(st, go) {
         el('div', { class: 'cnew-field' },
           el('label', { class: 'cnew-label', for: 'concept-alignment' }, 'Мировоззрение *'),
           buildAlignmentSelect(st, 'concept-alignment', 'cnew-input cnew-alignment-sel'),
-          el('p', { class: 'cls-choice-hint' }, 'Обязательно для создания персонажа. Концепт можно сохранить как черновик.'),
         ),
       ),
     ),
@@ -2545,6 +2540,8 @@ function progRows(cls, variant) {
 // Книги, которых нет в sources.js (там только книги шага 4.4.1). Названия — как в строке «Источник: «…»» на dnd.su
 // (сверено по скачанным страницам 2026-09-27; dnd.su пишет названия этих книг по-английски).
 const SUB_SOURCE_EXTRA = {
+  GGR:    { name: 'Guildmasters’ Guide to Ravnica', year: 2018 },
+  ERLW:   { name: 'Eberron: Rising from the Last War', year: 2019 },
   DMG:    { name: 'Dungeon Master’s Guide', year: 2014 },
   EGW:    { name: 'Explorer’s Guide to Wildemount', year: 2020 },
   FTD:    { name: 'Fizban’s Treasury of Dragons', year: 2021 },
@@ -2683,7 +2680,24 @@ function buildClassStep(st, goMech) {
     if (!spec?.key) return null;
     if (spec.key.startsWith('subprev:')) {
       if (!_rulesSubprev) _rulesSubprev = (await import('../data/rules_subprev.js')).RULES_SUBPREV;
-      return _rulesSubprev[spec.key] || null;
+      const [, className, previewName] = spec.key.split(':');
+      const preview = SUBCLASS_DESCRIPTIONS[previewName];
+      const subclass = preview?.subclass || previewName;
+      const entry = _rulesSubprev[spec.key] || _rulesSubprev['subprev:' + className + ':' + subclass];
+      // Сессия 14: «Повелитель зверей» — PHB и TCE правила в одной записи;
+      // режем блоки по варианту: общий вводный блок 0 + свой сегмент.
+      if (spec.key === 'subprev:Следопыт:Повелитель зверей (Таша)') {
+        // Отдельного ключа TCE в RULES_SUBPREV нет — режем TCE-сегмент из PHB-записи.
+        const base = entry || _rulesSubprev['subprev:Следопыт:Повелитель зверей'];
+        if (!base) return null;
+        const cut = base.full.findIndex(b => b.h === 'Первичный спутник');
+        return { ...base, full: cut > 0 ? [base.full[0], ...base.full.slice(cut)] : base.full };
+      }
+      if (spec.key === 'subprev:Следопыт:Повелитель зверей' && entry) {
+        const cut = entry.full.findIndex(b => b.h === 'Первичный спутник');
+        return { ...entry, full: cut > 0 ? entry.full.slice(0, cut) : entry.full };
+      }
+      return versionedSubclassRule(entry, className, subclass, preview?.variant) || null;
     }
     return RULES[spec.key] || null;
   }
@@ -3503,34 +3517,37 @@ function buildClassStep(st, goMech) {
       const description = name === 'Алхимик'
         ? 'Алхимик — мастер зелий и экспериментальных формул. Он создаёт лечебные смеси, яды и вызывает взрывные реакции прямо в разгаре приключения.'
         : data.description;
-      const spec = {key:'subprev:' + cls.name + ':' + name, title:name, short:description};
+      // Сессия 14: у TCE-карточки ключ «… (Таша)», но кнопка и заголовок показывают base-имя.
+      const shown = data.title || name;
+      const subclass = data.subclass || name;
+      const spec = {key:'subprev:' + cls.name + ':' + name, title:shown, short:description};
       const featureList = el('div', { class: 'cls-subclass-features' });
-      detail.replaceChildren(el('h4', {}, name), el('p', {}, description), featureList, subclassRulesButton(spec));
+      detail.replaceChildren(el('h4', {}, shown), el('p', {}, description),
+        ...(data.edition ? [el('p', { class: 'cls-rules-src' }, data.edition)] : []), featureList, subclassRulesButton(spec));
       const populateFeatures = rule => {
         if (!detail.contains(featureList)) return;
         const blocks = rule?.full || [];
-        const features = ARTIFICER_PREVIEW_TOOLS[name] && cls.id === 'artificer'
-          ? artificerSubclassDetails(name, blocks)
-          : subclassFeatureDetails(blocks, SUBCLASS_FEATURES[cls.name]?.[name]?.features?.[lvl]);
+        const features = ARTIFICER_PREVIEW_TOOLS[subclass] && cls.id === 'artificer'
+          ? artificerSubclassDetails(subclass, blocks)
+          : subclassFeatureDetails(blocks, SUBCLASS_FEATURES[cls.name]?.[subclass]?.features?.[lvl]);
         const perks = features.filter(Boolean);
         if (perks.length) featureList.append(
           el('h5', { class: 'cls-subclass-level' }, 'Что даёт специализация на ' + lvl + '-м уровне'),
           ...perks,
         );
       };
-      if (_rulesSubprev) populateFeatures(_rulesSubprev[spec.key]);
-      else resolveRule(spec).then(populateFeatures).catch(console.error);
+      resolveRule(spec).then(populateFeatures).catch(console.error);
     }
     for (const [code,entries] of groupBySource(list, codeOf)) {
       const row = el('div', {class:'cls-preview-row'});
       section.append(subGroupHeader(code),row);
-      for (const [name] of entries) {
+      for (const [name, d] of entries) {
         const button = el('button', { type: 'button', class: 'cls-sub-hd', onClick: () => {
           if (st.mecSubclassPreview === name) return;
           st.mecSubclassPreview = name;
           save();
           preview(name);
-        } }, name);
+        } }, d.title || name);
         buttons.set(name,button); row.append(button);
       }
     }

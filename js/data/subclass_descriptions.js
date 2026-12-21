@@ -1,4 +1,5 @@
 import { SUBCLASS_FEATURES } from './subclass_features.js';
+import { subclassVariants, subclassPreviewKey } from './subclass-variants.js';
 // Subclass flavor descriptions for the creation wizard step 4.4.2
 // Keys match SUBCLASSES lists in create.js exactly.
 // Source: PHB/XGE/TCE/SCAG/MTF (5e 2014)
@@ -652,3 +653,27 @@ for(const [cls,subs] of Object.entries(SUBCLASS_FEATURES)){
 }
 for(const key of Object.keys(SUBCLASS_DESCRIPTIONS))delete SUBCLASS_DESCRIPTIONS[key];
 Object.assign(SUBCLASS_DESCRIPTIONS,canonical);
+// Сессия 14: TCoE-вариант «Повелителя зверей» — отдельная карточка (кнопка в группе TCE),
+// механика общая с PHB-записью; вариант хранится в record.subclassVariant.
+SUBCLASS_DESCRIPTIONS['Повелитель зверей (Таша)']={
+  class:'Следопыт',
+  description:'Призывает первичного зверя — земного, морского или небесного. Умение заменяет «Спутника следопыта»; общие умения 7/11/15 уровня те же.',
+  sourceId:117,
+  source:'TCE',
+  title:'Повелитель зверей',
+};
+
+// Карточки из разных книг не создают новых подклассов в движке прокачки.
+export const SUBCLASS_PREVIEWS = { ...SUBCLASS_DESCRIPTIONS };
+for (const [name, description] of Object.entries(canonical)) {
+  for (const variant of subclassVariants(name)) {
+    const key = subclassPreviewKey(name, variant);
+    SUBCLASS_PREVIEWS[key] = {
+      ...(SUBCLASS_DESCRIPTIONS[key] || description),
+      title: name, subclass: name, variant: variant.id, source: variant.source,
+      ...(variant.id === 'scag-2015' || variant.id === 'erlw-2019' ? { edition: 'Первый тираж' } : {}),
+      ...(variant.id === 'tce' && ['Артиллерист', 'Боевой кузнец'].includes(name) ? { edition: 'Также в исправленном «Эберроне»' } : {}),
+    };
+  }
+}
+SUBCLASS_PREVIEWS['Алхимик'] = { ...SUBCLASS_PREVIEWS['Алхимик'], edition: 'Также в Eberron: Rising from the Last War' };

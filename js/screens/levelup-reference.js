@@ -6,8 +6,19 @@ import { RULES_SUBPREV } from '../data/rules_subprev.js';
 import { RULES } from '../data/rules_text.js';
 import { SOURCES } from '../data/sources.js';
 import { SPELLS } from '../data/spells.js';
-import { SUBCLASS_DESCRIPTIONS } from '../data/subclass_descriptions.js';
+import { SUBCLASS_PREVIEWS } from '../data/subclass_descriptions.js';
 import { SUBCLASS_FEATURES } from '../data/subclass_features.js';
+import { subclassFeatureText, subclassPreviewKey, subclassVariants, versionedSubclassRule } from '../data/subclass-variants.js';
+import { isTceBeast } from '../hybrid-fixes.js';
+
+/** Сессия 14: у «Повелителя зверей» PHB и TCE правила в одной записи — режем по варианту. */
+function sliceBeastRule(entry, record) {
+  const cut = entry.full.findIndex(b => b.h === 'Первичный спутник');
+  if (cut <= 0) return entry;
+  return isTceBeast(record)
+    ? { ...entry, full: [entry.full[0], ...entry.full.slice(cut)] }
+    : { ...entry, full: entry.full.slice(0, cut) };
+}
 
 const aliases = {
   'ВАРИАНТ ДОГОВОРА': 'ПРЕДМЕТ ДОГОВОРА',
@@ -41,7 +52,9 @@ function result(title, blocks, source) {
 
 function findSubclassRule(record, className, subclassName) {
   const firstLevel = LVL1_SUBCLASSES[record.classId]?.find(subclass => subclass.name === subclassName);
-  return RULES_SUBPREV[`subprev:${className}:${subclassName}`] || RULES[`sub:${firstLevel?.id}`];
+  const entry = RULES_SUBPREV[`subprev:${className}:${subclassName}`] || RULES[`sub:${firstLevel?.id}`];
+  return subclassName === 'Повелитель зверей' && entry?.full
+    ? sliceBeastRule(entry, record) : versionedSubclassRule(entry, className, subclassName, record.subclassVariant);
 }
 
 function specialistRuleBlocks(blocks, subclassName) {
@@ -61,15 +74,19 @@ function specialistRuleBlocks(blocks, subclassName) {
 
 export function levelupSubclass(record, name) {
   const className = classNameFor(record.classId);
-  const display = SUBCLASS_DESCRIPTIONS[name];
+  // Сессия 14: вариант спутника меняет карточку (описание/источник) и список умений 3-го уровня.
+  const beast = name === 'Повелитель зверей';
+  const tce = beast && isTceBeast(record);
+  const variant = subclassVariants(name).find(v => v.id === (beast ? (tce ? 'tce' : 'phb') : record.subclassVariant));
+  const display = SUBCLASS_PREVIEWS[subclassPreviewKey(name, variant)];
   const firstLevel = LVL1_SUBCLASSES[record.classId]?.find(subclass => subclass.name === name);
   const talents = SUBCLASS_FEATURES[className]?.[name]?.features || {};
   return {
     description: display?.description || firstLevel?.desc || '',
-    source: display?.source || SOURCES.find(book => book.id === display?.sourceId)?.code || firstLevel?.source || '',
+    source: variant?.label || display?.edition || display?.source || SOURCES.find(book => book.id === display?.sourceId)?.code || firstLevel?.source || '',
     levels: Object.entries(talents).map(([level, names]) => ({
       level: Number(level),
-      names: names.map(displayName),
+      names: names.filter(n => !beast || (tce ? n !== 'СПУТНИК СЛЕДОПЫТА' : n !== 'Первичный спутник')).map(displayName),
     })),
   };
 }
@@ -100,7 +117,7 @@ export function levelupReference(record, name, subclassName = record.labels?.sub
         return result(subclassFeature, content, levelupSubclass(record, subclassName).source);
       }
     }
-    return result(subclassFeature, descriptions[subclassFeature].split('\n').filter(Boolean).map(p => ({ p })),
+    return result(subclassFeature, subclassFeatureText(record, subclassName, subclassFeature, descriptions[subclassFeature]).split('\n').filter(Boolean).map(p => ({ p })),
       levelupSubclass(record, subclassName).source);
   }
 

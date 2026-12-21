@@ -56,7 +56,7 @@ export function hybridExtraChoices(record,sub,picks={}) {
  if(sub==='Охотник'&&HUNTER[next]){
    const [title,options]=HUNTER[next];add('ranger_hunter_'+next,title,1,options);
  }
- if(sub==='Повелитель зверей'&&tce&&next===3)add('ranger_primal_companion','Первичный спутник',1,['Зверь земли','Зверь моря','Зверь неба']);
+ if(sub==='Повелитель зверей'&&isTceBeast(record)&&next===3)add('ranger_primal_companion','Первичный спутник',1,['Зверь земли','Зверь моря','Зверь неба']);
  if(sub==='Странник фей'&&next===3){
    const options=['Выступление','Обман','Убеждение'].filter(v=>!has(record,'skill',v));
    add('ranger_fey_skill','Потустороннее очарование: владение навыком',1,options.length?options:SKILLS.filter(v=>!has(record,'skill',v)),'skill');
@@ -104,16 +104,22 @@ export function hybridFixedGrants(record,sub,next){
 }
 
 /** Disambiguate the roll-up names in the supplied PHB/TCE table. */
-export function hybridFeatureNames(record,next,base){
+export function hybridFeatureNames(record,next,base,subclassName=record.labels?.subclass){
  if(record.classId!=='ranger')return base;
  const tce=record.classVariant==='tce';
  let names=base.filter(n=>!/^Улучшение избранного врага|^Улучшение исследователя природы/.test(n));
+ // Сессия 14: на 3-м уровне «Повелитель зверей» даёт умение ровно одного варианта спутника.
+ const beast=subclassName==='Повелитель зверей';
+ if(beast){
+   const t=isTceBeast(record);
+   names=names.filter(n=>t?!/СПУТНИК СЛЕДОПЫТА/.test(n):!/Первичный спутник/.test(n));
+ }
  if(tce){
    names=names.filter(n=>!['Избранный враг','Исследователь природы','Первозданная осведомлённость','Маскировка на виду'].includes(n));
    if(next===6)names.push('Бродяга (Искусный исследователь)');
    if(next===10)names.push('Неутомимый (Искусный исследователь)');
  }else{
-   names=names.filter(n=>!/Первичный спутник/.test(n));
+   if(!beast||!isTceBeast(record))names=names.filter(n=>!/Первичный спутник/.test(n));
    if([6,14].includes(next))names.push('Улучшение избранного врага');
    if([6,10].includes(next))names.push('Улучшение исследователя природы');
  }
@@ -121,6 +127,11 @@ export function hybridFeatureNames(record,next,base){
 }
 
 export const isHexblade=record=>record.classId==='warlock'&&(record.subclassId==='warlock-hexblade'||record.labels?.subclass==='Ведьмовской клинок');
+/** Сессия 14: вариант «Повелителя зверей» хранится отдельно от classVariant; legacy-герой с
+ *  грантом ranger_primal_companion остаётся TCE. Общая настройка класса вариант НЕ определяет.
+ *  Вызовы фильтруют по «Повелителю зверей» сами (labels.subclass/sub/subclassName). */
+export const isTceBeast=record=>record?.classId==='ranger'
+  &&(record.subclassVariant==='tce'||(record.grants||[]).some(g=>g.slot==='ranger_primal_companion'));
 /** Legacy wizard persisted the chosen weapon under level-one subclass choices; new games can switch it after rest. */
 export function selectedHexWeapon(record){
  const explicit=record.play?.hexWeapon;

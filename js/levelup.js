@@ -5,6 +5,8 @@ import { EXPANSION_BACKGROUNDS } from './data/background-expansion.js';
 import { CLASS_DESCRIPTIONS } from './data/class_descriptions.js';
 import { CLASS_FEATURES, featureName, isOptionalFeature } from './data/class_features.js';
 import { SUBCLASS_FEATURES } from './data/subclass_features.js';
+import { subclassVariants } from './data/subclass-variants.js';
+import { FIND_FAMILIAR, hasChainPact, selectCompanion } from './companions.js';
 import { SUBCLASS_LEVEL } from './data/class_lvl1_subclasses.js';
 import { PROG_COLS, PROG_VALS, PROG_TCEPLAIN } from './data/class_progression.js';
 import { FEATS } from './data/feats.js';
@@ -58,7 +60,7 @@ export function newFeatures(record, subclassName=record.labels?.subclass) {
  const tce=record.classVariant==='tce';
  const base=(CLASS_FEATURES[cls]?.[l]||[]).filter(v=>tce||(!isOptionalFeature(v)&&!PROG_TCEPLAIN.includes(featureName(v)))).map(featureName);
  const sub=SUBCLASS_FEATURES[cls]?.[subclassName]?.features?.[l] || [];
- return hybridFeatureNames(record,l,[...base,...sub].filter(x=>typeof x==='string'));
+ return hybridFeatureNames(record,l,[...base,...sub].filter(x=>typeof x==='string'),subclassName);
 }
 const known = record => new Set((record.grants||[]).filter(g=>g.pool==='spell'&&(!['race','subrace','feat'].includes(g.source?.type)||(g.source?.type==='feat'&&g.source.id==='magic-initiate'&&record.levels?.[0]?.choices?.spellFeatClass?.['magic-initiate']===record.classId))).map(g=>Number(g.value)));
 export const GENIE_KINDS=['Дао','Джинн','Ифрит','Марид'];
@@ -95,7 +97,8 @@ const spellOptions=(record,cid,max,min=1,schools=null,all=false,extraPicks={})=>
    spell.subclasses?.some(entry => entry.class === cls && entry.name === sub);
  const dimir=/димиров|dimir.operative/i.test(record.labels?.background||record.backgroundId||'')||/димиров|dimir.operative/i.test(record.backgroundId||'');
  const isCaster=!!spellAbility(record.classId,record.labels?.subclass)&&spellSlotsAt(record.classId,levelOf(record),record.labels?.subclass).length>0;
- const permitted=s=>(s.id!==741||(dimir&&isCaster))&&(!dunamancy(s)||hasDunamancy(s));
+ const chain=cid==='warlock'&&(extraPicks.pact?.[0]==='Договор цепи'||hasChainPact(record));
+ const permitted=s=>(!chain||s.id!==FIND_FAMILIAR)&&(s.id!==741||(dimir&&isCaster))&&(!dunamancy(s)||hasDunamancy(s));
  const guild = EXPANSION_BACKGROUNDS.find(bg => bg.id === record.backgroundId || bg.name === record.labels?.background);
  const guildList = new Set(guild?.spellIds || []);
  return SPELLS.filter(s=>permitted(s)&&s.level>=min&&s.level<=max&&(all||applicable(s)||hasDunamancy(s)||guildList.has(s.id)||(s.id===741&&dimir&&isCaster))&&(!schools||schools.includes(s.school))&&!known(record).has(s.id)).sort((a,b)=>a.level-b.level||a.name.localeCompare(b.name,'ru'));
@@ -181,7 +184,8 @@ export function replacementChoices(record,subclassName=record.labels?.subclass,f
   return {from,to:spellOptions(record,cid,0,0)};
  }
  if(!['warlock','bard','sorcerer','ranger'].includes(cid)&&!t)return {from:[],to:[]};
- const grants=(record.grants||[]).filter(g=>g.pool==='spell'&&g.source?.type==='class'&&!['arcanum','tome','ranger_awareness'].includes(g.slot)&&getSpellById(g.value)?.level>0);
+ const chain=cid==='warlock'&&(extraPicks.pact?.[0]==='Договор цепи'||hasChainPact(record));
+ const grants=(record.grants||[]).filter(g=>g.pool==='spell'&&g.source?.type==='class'&&!['arcanum','tome','ranger_awareness','chain_familiar'].includes(g.slot)&&(!chain||Number(g.value)!==FIND_FAMILIAR)&&getSpellById(g.value)?.level>0);
  const old=grants.find(g=>Number(g.value)===Number(fromId));
  const schools=t&&old?.slot!=='any'?(cid==='fighter'?['Ограждение','Воплощение']:['Очарование','Иллюзия']):null;
  return {legacySchoolRestriction:!!(t&&old&&!old.slot),from:grants.map(g=>getSpellById(g.value)),to:spellOptions({...record,labels:{...record.labels,subclass:subclassName}},t?'wizard':cid,spellSlotsAt(cid,l,subclassName).length,1,schools,false,extraPicks)};
@@ -257,6 +261,11 @@ const fail = message => { throw new Error(message); };
  * {mode:'feat',feat,ability}, spells:{group:[id]}, xp, advancement:'milestone'|'xp', notes }.
  */
 export function applyLevelUp(record,opts={}) {
+ const possible=subclassChoices(record);
+ if(opts.subclassVariant && possible.length){
+  if(!possible.includes(opts.subclass)||!subclassVariants(opts.subclass).some(v=>v.id===opts.subclassVariant)) fail('Выберите доступный источник подкласса.');
+  record={...record,subclassVariant:opts.subclassVariant};
+ }
  const old=levelOf(record), next=old+1, cid=record.classId, die=HIT_DICE[cid];
  if(!die||old>=20) fail('Повышение уровня недоступно.');
  const advancement=opts.advancement??record.play?.advancement??record.advancement??'milestone';
@@ -267,7 +276,6 @@ export function applyLevelUp(record,opts={}) {
  const out=structuredClone(record);
  out.levels ||= []; out.grants ||= []; out.labels ||= {}; out.stats ||= {};
  const indexes=[];
- const possible=subclassChoices(record);
  if(possible.length) {
   if(!possible.includes(opts.subclass)) fail('Выберите подкласс.');
   out.labels.subclass=opts.subclass; out.subclassId=cid+'-levelup:'+opts.subclass;
@@ -364,6 +372,10 @@ export function applyLevelUp(record,opts={}) {
  out.level=next;
  out.xp=xp; out.advancement=advancement;
  out.play={...out.play,experience:out.xp,advancement:out.advancement};
+ if(opts.rangerCompanion && (cid!=='ranger'||next!==3||sub!=='Повелитель зверей'||out.subclassVariant==='tce'||!selectCompanion(out,'ranger',opts.rangerCompanion))) fail('Выберите допустимого спутника следопыта.');
+ if(cid==='warlock'&&next===3&&hasChainPact(out)&&!out.grants.some(g=>g.pool==='spell'&&Number(g.value)===FIND_FAMILIAR)) {
+  indexes.push(addGrant(out,'spell',FIND_FAMILIAR,'class',cid,next,'chain_familiar','fixed'));
+ }
  if(cid==='warlock'){const prev=spellSlotsAt(cid,old,sub),after=spellSlotsAt(cid,next,sub);if(prev.length!==after.length&&prev.length&&after.length){const used=out.play.slotsUsed?.[prev.length]||0;out.play.slotsUsed={...out.play.slotsUsed,[after.length]:Math.min(used,after[after.length-1])};delete out.play.slotsUsed[prev.length];}}
  return out;
 }

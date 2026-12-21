@@ -13,8 +13,14 @@ import { resources } from '../play.js';
 import { openRuleDialog, openSpellRules, renderClassRule, renderRuleBlocks, spellChoiceCard, spellReaction } from '../rule-dialog.js';
 import { el } from '../utils.js';
 import { levelupReference, levelupSubclass } from './levelup-reference.js';
+import { SUBCLASS_PREVIEWS } from '../data/subclass_descriptions.js';
+import { subclassVariants } from '../data/subclass-variants.js';
+import { primalFormId, rangerForms } from '../companions.js';
+import { openCompanionPicker } from '../companion-view.js';
 
 const beforeSpells = new Set(['pact', 'genie_kind', 'fighting_style']);
+const catalogChoices = new Set(['pact', 'invocation', 'invocation_replace_from', 'invocation_replace_to', 'fighting_style', 'metamagic']);
+const chainNote = '«Поиск фамильяра» добавится автоматически. Фамильяра можно призвать ритуалом. Заклинание не занимает место в лимите известных заклинаний.';
 const grantLabels = {
   armor: 'Доспехи', weapon: 'Оружие', language: 'Язык', tool: 'Инструменты', skill: 'Навык',
   expertise: 'Компетентность', save: 'Владение спасброском',
@@ -58,8 +64,10 @@ export function openLevelUp(record, onSave) {
 
   const originalFocus = document.activeElement;
   const subclasses = subclassChoices(record);
-  const preferredSubclass = record._wizardState?.mecSubclassPreview;
+  const previewKey = record._wizardState?.mecSubclassPreview;
+  const preferredSubclass = SUBCLASS_PREVIEWS[previewKey]?.subclass || previewKey;
   const opts = { method: 'average', advancement: 'milestone', spells: {}, extras: {}, replaceSpell: {} };
+  const choicePreviews = new Map();
   if (subclasses.includes(preferredSubclass)) opts.subclass = preferredSubclass;
   const asi = { scores: { mode: 'scores', increases: {} }, feat: { mode: 'feat', feat: '', ability: '', choices: {} } };
   if (asiAt(cid, next)) opts.asi = asi.scores;
@@ -78,11 +86,15 @@ export function openLevelUp(record, onSave) {
   dialog.append(form);
 
   const subclass = () => opts.subclass || record.labels?.subclass;
-  const choices = () => extraChoices(record, subclass(), opts.extras, opts.spells, opts.replaceSpell);
-  const spells = () => spellChoices(record, subclass(), opts.extras);
-  const replace = () => replacementChoices(record, subclass(), opts.replaceSpell.from, opts.extras);
+  // Правила повышения читают выбранную версию до записи подкласса в персонажа.
+  const rec = () => opts.subclassVariant ? { ...record, subclassVariant: opts.subclassVariant } : record;
+  const choices = () => extraChoices(rec(), subclass(), opts.extras, opts.spells, opts.replaceSpell);
+  const spells = () => spellChoices(rec(), subclass(), opts.extras);
+  const replace = () => replacementChoices(rec(), subclass(), opts.replaceSpell.from, opts.extras);
+  const isBeast = () => cid === 'ranger' && next === 3 && opts.subclass === 'Повелитель зверей';
+  const choiceStages = () => choices().filter(group => group.id !== 'ranger_primal_companion');
   const steps = () => {
-    const groups = choices();
+    const groups = choiceStages();
     return [
       ['overview', 'Что получаешь'],
       ...(subclasses.length ? [['subclass', 'Подкласс']] : []),
@@ -158,7 +170,7 @@ export function openLevelUp(record, onSave) {
         .filter(([, a, b]) => a !== b).map(([name, a, b]) => between(name, a, b)),
       ...classResources.map(r => between(r.name, resourceLabel(previousResources.get(r.id)), resourceLabel(r))),
     ].filter(Boolean);
-    const features = [...new Set(newFeatures(record, chosen))].filter(name =>
+    const features = [...new Set(newFeatures(rec(), chosen))].filter(name =>
       !/^увеличение характеристик$/i.test(name) &&
       !/^умени[ея] (?:подкласса|круга|домена|архетипа|специальности)/i.test(name));
     const gains = previewLevelGrants(record, chosen);
@@ -177,7 +189,7 @@ export function openLevelUp(record, onSave) {
         ],
       })],
       ...features.map(name => [name, () => {
-        const rule = levelupReference(record, name, chosen);
+        const rule = levelupReference(rec(), name, chosen);
         if (!rule.blocks?.length) rule.paragraphs = ['Описание этого умения ищите в таблице развития класса или подкласса.'];
         paintReference(reference, rule);
       }]),
@@ -205,21 +217,57 @@ export function openLevelUp(record, onSave) {
   function drawSubclass() {
     heading('Подкласс');
     const picked = opts.subclass;
+    const variants = subclassVariants(picked);
     let reference = el('p', { class: 'hs-muted' }, 'Выберите подкласс, чтобы увидеть его умения сейчас и на следующих уровнях.');
     if (picked) {
-      const detail = levelupSubclass(record, picked);
+      const detail = levelupSubclass(rec(), picked);
+      const sourcePick = variants.length ? el('div', { class: 'hs-upgrade-inline', role: 'group', 'aria-label': 'Источник подкласса' },
+        ...variants.map(({ id: v, label }) =>
+          button(label, () => {
+            if (opts.subclassVariant !== v) {
+              delete opts.rangerCompanion;
+              delete opts.extras.ranger_primal_companion;
+            }
+            opts.subclassVariant = v;
+            normalizeChoices();
+            draw('hs-subclass-source-' + v);
+          }, { 'aria-pressed': String(opts.subclassVariant === v), id: 'hs-subclass-source-' + v }))) : null;
+      let companion = null;
+      if (isBeast() && opts.subclassVariant) {
+        const primal = opts.subclassVariant === 'tce';
+        const forms = rangerForms(opts.subclassVariant);
+        const selectedId = primal ? primalFormId(opts.extras.ranger_primal_companion?.[0]) : opts.rangerCompanion;
+        const selected = forms.find(form => form.id === selectedId);
+        const pick = (form, opener) => openCompanionPicker({ record: { ...rec(), level: next, levels: [...(record.levels || []), { level: next }] },
+          kind: 'ranger', forms, opener, selectedId: form?.id || selectedId, onSelect: chosen => {
+            if (primal) opts.extras.ranger_primal_companion = [chosen.grant];
+            else opts.rangerCompanion = chosen.id;
+            draw('hs-companion-picker');
+          } });
+        companion = el('section', { class: 'hs-card', 'data-testid': 'levelup-companion' },
+          el('h5', {}, primal ? 'Первичный спутник' : 'Спутник следопыта'),
+          el('p', {}, selected ? `Выбран: ${selected.name}` : 'Выберите существо. Его карточка появится на листе.'),
+          el('div', { class: 'hs-upgrade-inline' }, ...(primal ? forms.map(form => button(form.name, event => pick(form, event.currentTarget),
+            { 'aria-pressed': String(selectedId === form.id) })) : [button('Выбрать зверя', event => pick(null, event.currentTarget), { id: 'hs-companion-picker' })])));
+      }
       reference = el('div', { class: 'hs-upgrade-subclasses' },
-        el('h4', {}, picked), el('p', {}, detail.description),
+        el('h4', {}, picked), sourcePick, el('p', {}, detail.description),
         detail.source ? el('p', { class: 'cls-rules-src' }, 'Источник · ' + detail.source) : null,
+        companion,
         detail.levels.filter(row => row.level >= next).map(({ level, names }) =>
           el('details', { class: 'hs-details', ...(level === next ? { open: '' } : {}) },
             el('summary', {}, level === next ? 'На этом уровне · ' + level : 'Уровень ' + level),
             names.map(name => el('details', { class: 'cls-reference-entry' },
-              el('summary', {}, name), ...renderRuleBlocks(levelupReference(record, name, picked).blocks))))));
+              el('summary', {}, name), ...renderRuleBlocks(levelupReference(rec(), name, picked).blocks))))));
     }
     stage.append(el('div', { class: 'hs-upgrade-overview' },
       el('div', { class: 'hs-upgrade-gains' }, subclasses.map((name, i) =>
         button(name, () => {
+          if (picked !== name) {
+            delete opts.subclassVariant;
+            delete opts.rangerCompanion;
+            delete opts.extras.ranger_primal_companion;
+          }
           opts.subclass = name;
           normalizeChoices();
           draw('hs-subclass-' + i);
@@ -231,20 +279,51 @@ export function openLevelUp(record, onSave) {
     const catalog = group.id === 'metamagic' ? METAMAGIC : group.id.includes('invocation') ? INVOCATIONS : [];
     const detail = catalog.find(entry => entry.name === value);
     const infusion = group.artificer ? infusionByName(value) : null;
-    const rule = levelupReference(record, value, subclass());
-    const groupRule = rule.blocks?.length ? rule : levelupReference(record, group.title, subclass());
+    const rule = levelupReference(rec(), value, subclass());
+    const groupRule = rule.blocks?.length ? rule : levelupReference(rec(), group.title, subclass());
     return detail ? {
       title: cleanName(value), paragraphs: [detail.prerequisite, ...detail.text].filter(Boolean), source: detail.source,
     } : infusion ? {
       title: infusion.name,
       paragraphs: [infusion.min + '-й уровень изобретателя. ' + (infusion.attune ? 'Требуется настройка.' : 'Настройка не нужна.'),
         'Варианты предметов и ограничения перечислены в правиле «Инфузирование предмета».'],
-      blocks: levelupReference(record, 'Инфузирование предмета', subclass()).blocks,
+      blocks: levelupReference(rec(), 'Инфузирование предмета', subclass()).blocks,
     } : groupRule.blocks?.length ? groupRule : null;
   }
 
   function drawGroup(group, values, update, showDetails) {
     const chosen = values[group.id] || [];
+    if (showDetails && catalogChoices.has(group.id)) {
+      const picked = chosen.filter(Boolean);
+      const options = group.options.filter(Boolean);
+      const lastPreview = choicePreviews.get(group.id);
+      const active = options.includes(lastPreview) ? lastPreview : picked[0] || options[0];
+      const info = el('article', { class: 'hs-upgrade-reference hs-upgrade-choice-preview' });
+      const selected = picked.includes(active);
+      const saveId = 'hs-choice-save-' + group.id;
+      const optionId = index => 'hs-choice-preview-' + group.id + '-' + index;
+      const reference = active && choiceReference(group, active);
+      if (reference) paintReference(info, reference);
+      else if (active) info.append(el('h3', {}, labelChoice(active)));
+      else info.append(el('p', { class: 'hs-muted' }, 'Доступных вариантов нет.'));
+      if (active && group.id === 'pact' && active === 'Договор цепи')
+        info.querySelector('h3')?.after(el('p', { class: 'hs-upgrade-chain-note' }, chainNote));
+      if (active) info.append(button(selected ? 'Убрать из выбора' : group.n === 1 ? 'Выбрать' : 'Добавить к выбору', () => {
+        values[group.id] = selected ? picked.filter(value => value !== active) : group.n === 1 ? [active] : [...picked, active];
+        update(optionId(options.indexOf(active)));
+      }, { id: saveId, class: 'btn btn-primary', ...(!selected && group.n > 1 && picked.length >= group.n ? { disabled: true } : {}) }));
+      return el('section', { class: 'hs-upgrade-choice' },
+        el('div', { class: 'hs-upgrade-catalog-heading' },
+          el('h4', {}, group.title + (group.optional ? ' · необязательно' : '')),
+          el('span', { class: 'hs-muted' }, picked.length + ' / ' + group.n)),
+        el('div', { class: 'hs-upgrade-catalog' },
+          el('div', { class: 'hs-upgrade-catalog-list', 'aria-label': group.title }, options.map((value, index) =>
+            button(labelChoice(value) + (picked.includes(value) ? ' ✓' : ''), () => {
+              choicePreviews.set(group.id, value);
+              update(optionId(index));
+            }, { id: optionId(index), 'aria-pressed': String(active === value) }))),
+          info));
+    }
     return el('section', { class: 'hs-upgrade-choice' },
       el('h4', {}, group.title + (group.optional ? ' · необязательно' : '')),
       Array.from({ length: group.n }, (_, i) => {
@@ -308,7 +387,7 @@ export function openLevelUp(record, onSave) {
 
   function drawChoices(early) {
     heading(early ? 'Выборы класса' : 'Умения и черты');
-    const groups = choices().filter(g => beforeSpells.has(g.id) === early);
+    const groups = choiceStages().filter(g => beforeSpells.has(g.id) === early);
     stage.append(...groups.map(group => drawGroup(group, opts.extras, id => {
       normalizeChoices();
       draw(id);
@@ -318,6 +397,8 @@ export function openLevelUp(record, onSave) {
 
   function drawSpells() {
     heading('Заклинания');
+    if (opts.extras.pact?.[0] === 'Договор цепи')
+      stage.append(el('p', { class: 'hs-upgrade-chain-note' }, chainNote));
     const groups = spells();
     const replacements = replace();
     const search = el('input', { type: 'search', placeholder: 'Название заклинания', 'aria-label': 'Поиск по названию',
@@ -406,7 +487,7 @@ export function openLevelUp(record, onSave) {
       });
       stage.append(summaryList([
         'Максимум хитов · ' + (record.hp?.max ?? 1) + ' → ' + result.hp.max,
-        ...(opts.subclass ? ['Подкласс · ' + opts.subclass] : []),
+        ...(opts.subclass ? ['Подкласс · ' + opts.subclass + (opts.subclassVariant ? ' · ' + levelupSubclass(rec(), opts.subclass).source : '')] : []),
         ...increases, ...new Set(names.filter(Boolean).map(cleanName)),
         ...replacements,
         ...(oldSpell && newSpell ? ['Замена · ' + oldSpell.name + ' → ' + newSpell.name] : []),
@@ -449,13 +530,17 @@ export function openLevelUp(record, onSave) {
 
   function stepError() {
     if (current === 'subclass' && !opts.subclass) return 'Выберите подкласс.';
+    if (current === 'subclass' && subclassVariants(opts.subclass).length && !opts.subclassVariant)
+      return 'Выберите источник умений.';
+    if (current === 'subclass' && isBeast() && !(opts.subclassVariant === 'tce' ? opts.extras.ranger_primal_companion?.[0] : opts.rangerCompanion))
+      return 'Выберите спутника следопыта.';
     if (current === 'spells') {
       const missing = spells().find(group => (opts.spells[group.id]?.length || 0) !== group.n);
       if (missing) return 'Заполните выбор: ' + missing.title;
       if (opts.replaceSpell.from && !opts.replaceSpell.to) return 'Выберите новое заклинание или отключите замену.';
     }
     if (current === 'early' || current === 'choices') {
-      const missing = choices().filter(g => beforeSpells.has(g.id) === (current === 'early')).find(group => {
+      const missing = choiceStages().filter(g => beforeSpells.has(g.id) === (current === 'early')).find(group => {
         const picked = (opts.extras[group.id] || []).filter(Boolean);
         return (picked.length > 0 || !group.optional) && picked.length !== group.n;
       });
