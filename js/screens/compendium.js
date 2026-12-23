@@ -46,7 +46,7 @@ function showEntry(kind, entry, opener) {
   const spell = kind === 'spells' ? getSpellById(entry.gameId) : null;
   if (spell) {
     body.append(el('button', { type: 'button', class: 'btn btn-sm btn-ghost',
-      onClick: event => openSpellRules(spell, event.currentTarget, { showCatalog: false }),
+      onClick: event => openSpellRules(spell, event.currentTarget),
     }, 'Игровая карточка заклинания'));
   }
   const fields = kind === 'items'
@@ -72,29 +72,6 @@ export async function showCompendiumEntry(kind, id, opener) {
     if (opener?.isConnected === false) return;
     const { body } = openRuleDialog('Справочник', opener);
     body.textContent = 'Не удалось открыть карточку. Попробуйте ещё раз.';
-  }
-}
-
-export async function showSpellCompendium(spell, opener) {
-  try {
-    const matches = (await loadEntries('spells')).filter(row => row.gameId === spell.id);
-    if (opener?.isConnected === false) return;
-    if (matches.length === 1) {
-      showEntry('spells', matches[0], opener);
-      return;
-    }
-    const { body } = openRuleDialog(spell.name, opener);
-    body.append(el('h2', {}, spell.name));
-    if (!matches.length) body.append(el('p', {}, 'Для этого заклинания отдельной карточки в импорте пока нет.'));
-    for (const row of matches) {
-      body.append(el('button', { type: 'button', class: 'catalog-entry',
-        onClick: event => showEntry('spells', row, event.currentTarget),
-      }, row.book));
-    }
-  } catch {
-    if (opener?.isConnected === false) return;
-    const { body } = openRuleDialog(spell.name, opener);
-    body.textContent = 'Не удалось открыть карточку из справочника.';
   }
 }
 

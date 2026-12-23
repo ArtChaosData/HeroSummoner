@@ -2,7 +2,7 @@
  * HeroSummoner — Service Worker
  * Strategy: network-first for app assets, offline fallback to local cache.
  */
-const CACHE = 'herosummoner-mvp-v68';
+const CACHE = 'herosummoner-mvp-v89';
 // All runtime assets are precached for offline play.
 const PRECACHE = [
   './',

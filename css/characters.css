@@ -176,6 +176,53 @@
   object-position: center 10%;
   transition: transform 0.5s cubic-bezier(.25,.46,.45,.94), filter 0.3s;
 }
+
+@media (max-width: 600px) {
+  .main-content:has(> .character-gallery) { padding-top: 44px; }
+  .character-gallery { padding-top: 0; }
+  .character-gallery .page-title-group { gap: 8px; align-items: center; }
+  .character-gallery .page-title { font-size: 24px; line-height: 29px; }
+  .character-gallery .page-header { margin-bottom: 8px; }
+  .character-gallery .filter-wrap { margin-bottom: 10px; padding-bottom: 0; overflow: visible; }
+  .character-gallery .filter-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .character-gallery .tab {
+    min-height: 40px;
+    position: relative;
+    gap: 2px;
+    padding: 3px 4px;
+    font-size: 11px;
+  }
+  .character-gallery .tab-icon { display: none; }
+  .character-gallery .tab-count { min-width: 15px; padding: 0 3px; }
+  .character-gallery .portrait {
+    height: clamp(144px, 48vw, 208px);
+    padding-bottom: 0;
+  }
+}
+
+@media (max-width: 374px) {
+  .character-gallery .page-title { font-size: 22px; line-height: 26px; }
+}
+
+@media (max-width: 399px) {
+  .character-gallery .filter-tabs { gap: 4px; }
+  .character-gallery .tab { flex: 1 1 0; justify-content: center; gap: 4px; }
+  .character-gallery .tab-icon { display: inline; font-size: 16px; }
+  .character-gallery .tab-full-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 .char-card:hover .portrait-img { transform: scale(1.06); }
 
 /* Cinematic gradient */

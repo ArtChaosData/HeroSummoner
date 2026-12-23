@@ -196,7 +196,7 @@ const _committing = new WeakSet();
 
 function buildLanding(st, go) {
   const nameInp = el('input', {
-    class: 'cnew-name-input', type: 'text', placeholder: 'Имя персонажа',
+    class: 'cnew-name-input', type: 'text', placeholder: 'Имя персонажа', 'aria-label': 'Имя персонажа',
   });
   nameInp.value = st.name;
   nameInp.addEventListener('input', () => { st.name = nameInp.value; scheduleSave(st); });
@@ -269,7 +269,8 @@ function buildLanding(st, go) {
         ),
       ),
 
-      el('div', { class: 'cnew-landing-cta' }, ctaBtn),
+      el('div', { class: 'cnew-landing-cta' }, ctaBtn,
+        allDone ? null : el('p', { class: 'cnew-landing-draft-hint' }, 'Черновик можно найти в архиве.')),
       restartBtn,
     ),
   );
@@ -739,8 +740,8 @@ function showSrcTip(e, src) {
 }
 function hideSrcTip() { _srcTip?.remove(); _srcTip = null; }
 
-function classTooltip(trigger, id, text) {
-  const tip = el('span', { id, role: 'tooltip', popover: 'manual', class: 'src-tip cls-hover-tip' }, text);
+function classTooltip(trigger, id, text, { opensOnClick = false } = {}) {
+  const tip = el('span', { id, role: 'tooltip', popover: opensOnClick ? 'auto' : 'manual', class: 'src-tip cls-hover-tip' }, text);
   const wrap = el('span', { class: 'cls-tip-anchor' }, trigger, tip);
   trigger.setAttribute('aria-describedby', id);
   const show = () => {
@@ -757,12 +758,13 @@ function classTooltip(trigger, id, text) {
   trigger.addEventListener('focus', show);
   trigger.addEventListener('blur', () => { if (!wrap.matches(':hover')) hide(); });
   trigger.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
+  if (opensOnClick) trigger.addEventListener('click', show);
   return wrap;
 }
 
 // ─── Mechanics: progress bar ──────────────────────────────────────────────────
 
-function buildMechProgress(st, goMech, magic) {
+function buildMechProgress(st, goMech, magic, savedScroll = null) {
   // Паладин/Следопыт без заклинаний расы/черты: шаг виден, но пропускается — «Магия придёт на 2 уровне» (ТЗ 4.4.6)
   const lateMagic = !magic && LATE_CASTERS.has(st.mecClass);
   const expert    = hasExpertiseStep(st);
@@ -810,7 +812,7 @@ function buildMechProgress(st, goMech, magic) {
     hint.hidden = false;
   }
 
-  const nav = el('nav', { class: 'mech-progress' },
+  const track = el('div', { class: 'mech-progress-track' },
     ...steps.flatMap((s, i) => {
       if (lateMagic && s.id === 'spells') {
         const b = el('button', { class: 'mech-step is-future is-late', disabled: 'true', title: 'Магия придёт на 2 уровне' }, s.label);
@@ -826,6 +828,7 @@ function buildMechProgress(st, goMech, magic) {
         + (i === cur ? ' is-current' : reachable ? ' is-past' : ' is-future is-locked')
         + (hasIssue ? ' has-issue' : '');
       const attrs = { class: cls };
+      if (i === cur) attrs['aria-current'] = 'step';
       if (hasIssue) attrs.title = spellIssue ? cap1(mecLeftText(mecSpellsMissing(st))) : cap1(mecLeftText(gate[firstOpen][1]));
       if (i !== cur) {
         if (reachable) attrs.onClick = () => goMech(s.id);
@@ -839,6 +842,25 @@ function buildMechProgress(st, goMech, magic) {
       return i < steps.length - 1 ? [btn, el('span', { class: 'mech-sep' }, '›')] : [btn];
     }),
   );
+  const nav = el('nav', { class: 'mech-progress', 'aria-label': 'Шаги механики', tabindex: '0' }, track);
+  const current = track.querySelector('[aria-current="step"]');
+  const resize = new ResizeObserver(() => {
+    if (!nav.isConnected) {
+      resize.disconnect();
+      return;
+    }
+    const left = track.getBoundingClientRect().left;
+    const stepsWidth = Math.ceil(track.lastElementChild.getBoundingClientRect().right - left);
+    const viewport = nav.clientWidth;
+    const overflow = Math.max(0, stepsWidth - viewport);
+    const target = overflow && current ? Math.round(current.getBoundingClientRect().left - left) : 0;
+    // A short tail after the current step still needs room to scroll it to the left edge.
+    track.style.paddingInlineEnd = Math.max(0, target - overflow) + 'px';
+    nav.scrollLeft = savedScroll ?? target;
+    savedScroll = null;
+  });
+  resize.observe(nav);
+  resize.observe(track);
   return el('div', { class: 'mech-progress-wrap' }, nav, hint);
 }
 
@@ -1349,21 +1371,34 @@ function buildFinalStep(st, goMech, go) {
   const showSpells = !!st.mecClass && hasSpellSources(sRes);
   const magicTiles = [];
   if (showSpells) {
-    const abilities = new Set();
+    const abilities = new Map();
+    const sourceLabels = { class: 'Класс', subclass: 'Подкласс', race: 'Раса', feat: 'Черта' };
     const cantripIds = new Set();
     for (const section of sRes.sections) {
       const activeIds = section.groups.flatMap(group => group.kind === 'fixed'
         ? group.fixed.filter(entry => entry.from <= 1).map(entry => entry.spell.id)
         : sPicks[group.key] || []);
       const stat = section.stat || section.classPicker?.stat;
-      if (activeIds.length && stat) abilities.add(stat);
+      if (activeIds.length && stat) {
+        const sources = abilities.get(stat) || [];
+        sources.push({ section, spellNames: section.type === 'race'
+          ? activeIds.map(id => getSpellById(id)?.name).filter(Boolean) : [] });
+        abilities.set(stat, sources);
+      }
       for (const id of activeIds) if (getSpellById(id)?.level === 0) cantripIds.add(id);
     }
-    for (const stat of abilities) {
+    for (const [stat, sources] of abilities) {
       const sm = fMod(stat), statS = STAT_SHORT_SG[stat];
-      const source = abilities.size > 1 ? STAT_LABEL_SG[stat] : null;
-      magicTiles.push(tile(8 + PB + sm, 'Сложность спасброска от заклинаний', source, 'Сложность спасброска от заклинаний', `8 + бонус мастерства (${signNum(PB)}) + ${statS} (${signNum(sm)}).`));
-      magicTiles.push(tile(signNum(PB + sm), 'Бонус атаки заклинанием', source, 'Бонус атаки заклинанием', `Бонус мастерства (${signNum(PB)}) + ${statS} (${signNum(sm)}).`));
+      const kinds = [...new Set(sources.map(({ section }) => section.type))];
+      const source = kinds.map(kind => sourceLabels[kind]).join(', ') + ' · ' + STAT_LABEL_SG[stat];
+      const style = kinds.every(kind => kind === 'class' || kind === 'subclass') ? 'is-class'
+        : kinds.length === 1 && kinds[0] === 'race' ? 'is-race' : '';
+      const appliesTo = sources.map(({ section, spellNames }) =>
+        section.label + (spellNames.length ? ': ' + spellNames.join(', ') : '')).join('\n');
+      magicTiles.push(tile(8 + PB + sm, 'Сложность спасброска от заклинаний', source, 'Сложность спасброска от заклинаний',
+        `8 + бонус мастерства (${signNum(PB)}) + ${statS} (${signNum(sm)}).\n${appliesTo}`, { style }));
+      magicTiles.push(tile(signNum(PB + sm), 'Бонус атаки заклинанием', source, 'Бонус атаки заклинанием',
+        `Бонус мастерства (${signNum(PB)}) + ${statS} (${signNum(sm)}).\n${appliesTo}`, { style }));
     }
     const cSec = sRes.sections.find(x => x.type === 'class');
     if (cSec) {
@@ -1684,9 +1719,6 @@ function buildFinalStep(st, goMech, go) {
 
   // Save directly from the final step. Validate again on click: identity fields
   // can change here, and lazy data loads can replace the view mid-save.
-  const conceptNote = el('p', { class: 'final-concept-incomplete', role: 'status' },
-    'Заполните обязательные поля концепта. ',
-    el('button', { class: 'mech-progress-hint-go', onClick: () => go('concept') }, 'Перейти к концепту →'));
   const mechanicsBtn = el('button', { class: 'cnew-save-btn final-save-mechanics', type: 'button',
     'data-testid': 'final-save-mechanics', onClick: async () => {
       if (_committing.has(st)) return;
@@ -1728,8 +1760,6 @@ function buildFinalStep(st, goMech, go) {
   }, 'Создать персонажа');
   function refreshSave() {
     const conceptDone = isConceptDone(st);
-    conceptNote.firstChild.textContent = 'Концепт · ' + missingConcept(st).join(', ') + '. ';
-    conceptNote.hidden = conceptDone;
     saveBtn.disabled = _committing.has(st) || !conceptDone || !isMechDone(st);
     mechanicsBtn.disabled = _committing.has(st);
   }
@@ -1749,7 +1779,7 @@ function buildFinalStep(st, goMech, go) {
         equipSec,
       ),
     ),
-    el('div', { class: 'mech-foot final-foot' }, conceptNote, saveBtn, mechanicsBtn),
+    el('div', { class: 'mech-foot final-foot' }, saveBtn, mechanicsBtn),
   );
   final.addEventListener('refresh-save', refreshSave);
   return final;
@@ -2075,25 +2105,27 @@ function buildMechanics(st, go, container) {
   let progressEl = buildMechProgress(st, goMech, magic);
   _progressRefresh = () => {
     if (!progressEl.isConnected) { _progressRefresh = null; return; }
-    const next = buildMechProgress(st, goMech, hasSpellStep(st));
+    const next = buildMechProgress(st, goMech, hasSpellStep(st), progressEl.querySelector('.mech-progress').scrollLeft);
     progressEl.replaceWith(next);
     progressEl = next;
     mecConflictFootNote(st, progressEl.parentElement);
   };
 
+  const headerButtons = className => el('div', { class: className },
+    el('button', { class: 'cnew-back-btn mech-reset-btn', type: 'button', onClick: () => openConfirmModal({
+      title: 'Сбросить механику?',
+      text: 'Класс, раса, предыстория, характеристики, заклинания и снаряжение будут очищены. Концепт (имя, история, внешность) останется.'
+        + (st._charId ? ' Сохранённый персонаж изменится, только если вы сохраните его снова.' : ''),
+      okText: 'Да, сбросить',
+      onOk: () => { closeConflictWindow(); resetMechanics(st); container.innerHTML = ''; container.append(buildMechanics(st, go, container)); toast('Механика сброшена', 'success'); },
+    }) }, 'Сбросить механику'),
+    el('button', { class: 'cnew-back-btn', type: 'button', onClick: () => go('landing') }, '← Назад'),
+  );
+  document.getElementById('header-actions')?.replaceChildren(headerButtons('mech-mobile-header-btns'));
   const wrapEl = el('div', { class: 'mech-wrap' },
     el('div', { class: 'mech-header' },
       el('span', { class: 'cnew-concept-hd-title' }, 'Механика'),
-      el('div', { class: 'mech-header-btns' },
-        el('button', { class: 'cnew-back-btn mech-reset-btn', type: 'button', onClick: () => openConfirmModal({
-          title: 'Сбросить механику?',
-          text: 'Класс, раса, предыстория, характеристики, заклинания и снаряжение будут очищены. Концепт (имя, история, внешность) останется.'
-            + (st._charId ? ' Сохранённый персонаж изменится, только если вы сохраните его снова.' : ''),
-          okText: 'Да, сбросить',
-          onOk: () => { closeConflictWindow(); resetMechanics(st); container.innerHTML = ''; container.append(buildMechanics(st, go, container)); toast('Механика сброшена', 'success'); },
-        }) }, 'Сбросить механику'),
-        el('button', { class: 'cnew-back-btn', onClick: () => go('landing') }, '← Назад'),
-      ),
+      headerButtons('mech-header-btns'),
     ),
     progressEl,
     el('div', { class: 'mech-content' },
@@ -2603,10 +2635,26 @@ function clsHexWeaponOptions() {
 }
 
 function buildClassStep(st, goMech) {
-  const listEl   = el('div', { class: 'mech-cls-list' });
+  const listEl   = el('div', { id: 'mech-class-options', class: 'mech-cls-list' });
   const detailEl = el('div', { class: 'mech-cls-detail' });
   const footEl   = el('div', { class: 'mech-foot' });
+  const pickerTitle = el('span', {});
+  const pickerToggle = el('button', { type: 'button', class: 'mech-picker-toggle mech-class-picker-toggle',
+    'aria-controls': listEl.id, onClick: () => setPickerOpen(!pickerOpen) },
+    pickerTitle, el('span', { class: 'mech-class-picker-chevron', 'aria-hidden': 'true' }, '⌄'));
+  const listWrap = el('div', { class: 'mech-list-wrap' }, pickerToggle, listEl);
+  const mq = window.matchMedia('(max-width: 600px)');
+  let pickerOpen = false;
   let checklistEl = null;
+
+  function setPickerOpen(open) {
+    pickerOpen = open;
+    const selected = CLASS_DATA.find(cls => cls.id === st.mecClass);
+    listWrap.classList.toggle('has-selection', Boolean(selected));
+    listWrap.classList.toggle('is-picker-open', open);
+    pickerToggle.setAttribute('aria-expanded', String(open));
+    pickerTitle.textContent = selected?.name || '';
+  }
 
   const ALL_SKILLS = Object.values(SKILLS_BY_AB).flat();
   if (!st.mecClassChoices)    st.mecClassChoices = {};
@@ -3058,13 +3106,9 @@ function buildClassStep(st, goMech) {
         });
       },
     }, label);
-    const help = el('button', { class: 'cls-variant-help', title: VARIANT_TOOLTIP, 'aria-label': 'Что это?' }, '?');
-    help.addEventListener('mouseenter', e => showSrcTip(e, { name: 'PHB или Таша?', desc: VARIANT_TOOLTIP }));
-    help.addEventListener('mouseleave', hideSrcTip);
-    help.addEventListener('click', () => {
-      const hint = detailEl.querySelector('.cls-variant-hint');
-      if (hint) hint.hidden = !hint.hidden;
-    });
+    const help = classTooltip(
+      el('button', { type: 'button', class: 'cls-variant-help', 'aria-label': 'Что такое PHB и TCE?' }, '?'),
+      'class-variant-tooltip', VARIANT_TOOLTIP, { opensOnClick: true });
     return el('div', { class: 'cls-variant' },
       el('div', { class: 'cls-variant-seg', role: 'group', 'aria-label': 'Версия класса' },
         seg('phb', 'PHB'), seg('tce', 'TCE')),
@@ -3076,10 +3120,7 @@ function buildClassStep(st, goMech) {
     if (cls.id === 'artificer') return null;
     const on = clsVariant(st) === 'tce';
     const tceLv = progRows(cls, 'tce').filter(r => r.feats.some(f => f.kind !== 'phb')).map(r => r.lvl);
-    const hint = el('p', { class: 'cls-variant-hint' }, VARIANT_TOOLTIP);
-    hint.hidden = true;
     return el('div', { class: 'cls-variant-notes' },
-      hint,
       tceLv.length ? el('button', {
         class: 'cls-tce-toggle',
         onClick: () => {
@@ -3654,32 +3695,22 @@ function buildClassStep(st, goMech) {
           detailEl.scrollTop = 0;
           updateDetail();
           updateFoot();
-          placeDetail();
-          if (mq.matches) btn.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          setPickerOpen(false);
+          if (mq.matches) {
+            pickerToggle.focus({ preventScroll: true });
+            pickerToggle.scrollIntoView({ block: 'nearest' });
+          }
       }
       btn.dataset.id = cls.id;
       listEl.append(btn);
     });
   }
 
-  // Мобиле (ТЗ 4.4.3 «Мобильная вёрстка», относится и к шагу Класс): одна прокрутка страницы,
-  // панель детали раскрывается аккордеоном под выбранной строкой списка.
-  const layoutEl = el('div', { class: 'mech-cls-layout' }, el('div', { class: 'mech-list-wrap' }, listEl), detailEl);
-  const mq = window.matchMedia('(max-width: 600px)');
-  function placeDetail() {
-    if (mq.matches) {
-      const selBtn = listEl.querySelector('.mech-cls-item.is-selected');
-      if (selBtn) selBtn.after(detailEl);
-      else listEl.after(detailEl);
-    } else if (detailEl.parentElement !== layoutEl) {
-      layoutEl.append(detailEl);
-    }
-  }
-  mq.addEventListener('change', placeDetail);
+  const layoutEl = el('div', { class: 'mech-cls-layout' }, listWrap, detailEl);
   updateList();
   updateDetail();
   updateFoot();
-  placeDetail();
+  setPickerOpen(false);
 
   return el('div', { class: 'mech-step-body is-cls' },
     el('h2', { class: 'mech-step-title' }, 'Выберите класс'),
@@ -4629,7 +4660,27 @@ function buildRaceStep(st, goMech) {
   const books = ['PHB', ...Object.keys(IMPORTED_RACE_BOOKS).filter(id => id !== 'PHB')]
     .filter(id => RACE_DATA[id]?.length)
     .map(id => namesById.get(id) || { id, name: IMPORTED_RACE_BOOKS[id] });
-  const filters = el('div', { class: 'mech-subrace-btns mech-race-source-filters', role: 'group', 'aria-label': 'Фильтр по книгам' });
+  const filters = el('div', { class: 'mech-subrace-btns mech-race-source-filters', role: 'group',
+    'aria-label': 'Фильтр по книгам', tabindex: '0' });
+  const listWrap = el('div', { id: 'mech-race-options', class: 'mech-list-wrap mech-race-list-wrap' }, search, listEl);
+  const pickerTitle = el('span', {});
+  const pickerToggle = el('button', { type: 'button', class: 'mech-picker-toggle mech-race-picker-toggle',
+    'aria-controls': 'mech-race-sources mech-race-options', 'aria-expanded': 'false',
+    onClick: () => setPickerOpen(!pickerOpen) },
+    pickerTitle, el('span', { class: 'mech-class-picker-chevron', 'aria-hidden': 'true' }, '⌄'));
+  filters.id = 'mech-race-sources';
+  let pickerOpen = false;
+  const raceStep = el('div', { class: 'mech-step-body is-race' },
+    el('h2', { class: 'mech-step-title' }, 'Выберите расу'), pickerToggle, filters,
+    el('div', { class: 'mech-cls-layout' }, listWrap, detailEl), footEl);
+  function setPickerOpen(open) {
+    pickerOpen = open;
+    const name = st.mecRace?.split('::')[1];
+    raceStep.classList.toggle('has-selection', Boolean(name));
+    raceStep.classList.toggle('is-picker-open', open);
+    pickerToggle.setAttribute('aria-expanded', String(open));
+    pickerTitle.textContent = name || '';
+  }
   function bookButton(book, selected, onClick) {
     return el('button', {
       type: 'button', class: 'mech-subrace-btn' + (selected ? ' is-selected' : ''),
@@ -4696,7 +4747,14 @@ function buildRaceStep(st, goMech) {
         const key = `${book.id}::${race.name}`;
         return el('button', {
           type: 'button', class: 'mech-cls-item' + (st.mecRace === key ? ' is-selected' : ''),
-          'data-key': key, 'data-group': book.id, onClick: () => selectRace(book.id, race.name),
+          'data-key': key, 'data-group': book.id, onClick: () => {
+            selectRace(book.id, race.name);
+            setPickerOpen(false);
+            if (matchMedia('(max-width: 600px)').matches) {
+              pickerToggle.focus({ preventScroll: true });
+              pickerToggle.scrollIntoView({ block: 'nearest' });
+            }
+          },
         }, race.name);
       });
       const heading = el('button', { type: 'button', class: 'mech-race-group-hd', title: book.name,
@@ -4725,13 +4783,8 @@ function buildRaceStep(st, goMech) {
 
   updateRaceFoot();
   updateDetail();
-
-  return el('div', { class: 'mech-step-body' },
-    el('h2', { class: 'mech-step-title' }, 'Выберите расу'),
-    filters,
-    el('div', { class: 'mech-cls-layout' }, el('div', { class: 'mech-list-wrap mech-race-list-wrap' }, search, listEl), detailEl),
-    footEl,
-  );
+  setPickerOpen(false);
+  return raceStep;
 }
 
 // ─── Background multiselect helper ───────────────────────────────────────────
@@ -4841,6 +4894,25 @@ function buildBackgroundStep(st, goMech) {
   const listEl   = el('div', { class: 'mech-cls-list' });
   const detailEl = el('div', { class: 'mech-cls-detail' });
   const footEl   = el('div', { class: 'mech-foot' });
+  const pickerTitle = el('span', {});
+  const pickerToggle = el('button', { type: 'button', class: 'mech-picker-toggle mech-background-picker-toggle',
+    'aria-controls': 'mech-background-options', onClick: () => setPickerOpen(!pickerOpen) },
+    pickerTitle, el('span', { class: 'mech-class-picker-chevron', 'aria-hidden': 'true' }, '⌄'));
+  const listWrap = el('div', { id: 'mech-background-options', class: 'mech-list-wrap' }, listEl);
+  const backgroundStep = el('div', { class: 'mech-step-body is-background' },
+    el('h2', { class: 'mech-step-title' }, 'Выберите предысторию'), pickerToggle,
+    el('div', { class: 'mech-cls-layout' }, listWrap, detailEl), footEl);
+  const mobile = matchMedia('(max-width: 600px)');
+  let pickerOpen = false;
+
+  function setPickerOpen(open) {
+    pickerOpen = open;
+    const name = st.mecBackground?.split('::')[1];
+    backgroundStep.classList.toggle('has-selection', Boolean(name));
+    backgroundStep.classList.toggle('is-picker-open', open);
+    pickerToggle.setAttribute('aria-expanded', String(open));
+    pickerTitle.textContent = name || '';
+  }
 
   function updateDetail() {
     detailEl.innerHTML = '';
@@ -5167,7 +5239,14 @@ function buildBackgroundStep(st, goMech) {
       const key = `${book.id}::${bg.name}`;
       const btn = el('button', {
         class: `mech-cls-item${st.mecBackground === key ? ' is-selected' : ''}`,
-        onClick: () => selectBg(book.id, bg.name),
+        onClick: () => {
+          if (!mobile.matches || st.mecBackground !== key) selectBg(book.id, bg.name);
+          setPickerOpen(false);
+          if (mobile.matches) {
+            pickerToggle.focus({ preventScroll: true });
+            pickerToggle.scrollIntoView({ block: 'nearest' });
+          }
+        },
       }, bg.name);
       btn.dataset.key   = key;
       btn.dataset.group = book.id;
@@ -5180,12 +5259,8 @@ function buildBackgroundStep(st, goMech) {
       hasExpertiseStep(st) ? 'Далее → Компетентность' : 'Далее → Характеристики'));
   }
   updateDetail();
-
-  return el('div', { class: 'mech-step-body' },
-    el('h2', { class: 'mech-step-title' }, 'Выберите предысторию'),
-    el('div', { class: 'mech-cls-layout' }, el('div', { class: 'mech-list-wrap' }, listEl), detailEl),
-    footEl,
-  );
+  setPickerOpen(false);
+  return backgroundStep;
 }
 
 // ─── Шаг 4.4.4a «Компетентность» (ТЗ v0.41, B-03) ────────────────────────────────
@@ -5394,12 +5469,12 @@ const PB_POOL = 27;
 const PB_COST = { 8:0, 9:1, 10:2, 11:3, 12:4, 13:5, 14:7, 15:9 };
 
 const ABILITIES = [
-  { key:'str', label:'Сила' },
-  { key:'dex', label:'Ловкость' },
-  { key:'con', label:'Телосложение' },
-  { key:'int', label:'Интеллект' },
-  { key:'wis', label:'Мудрость' },
-  { key:'cha', label:'Харизма' },
+  { key:'str', label:'Сила', short:'СИЛ' },
+  { key:'dex', label:'Ловкость', short:'ЛОВ' },
+  { key:'con', label:'Телосложение', short:'ТЕЛ' },
+  { key:'int', label:'Интеллект', short:'ИНТ' },
+  { key:'wis', label:'Мудрость', short:'МДР' },
+  { key:'cha', label:'Харизма', short:'ХАР' },
 ];
 
 const SKILLS_BY_AB = {
@@ -6384,7 +6459,7 @@ function buildStatsStep(st, goMech) {
   // ── Ability block (method-aware) ──
 
   function buildAbBlock(ability) {
-    const { key, label } = ability;
+    const { key, label, short } = ability;
     const method  = st.mecStatMethod;
     const base    = effectiveBase(st, key);       // null if unassigned (std/rnd)
     const baseNum = base ?? 8;
@@ -6457,7 +6532,9 @@ function buildStatsStep(st, goMech) {
     }
 
     const statRow = el('div', { class: 'ab-stat-row' },
-      el('span', { class: 'ab-name' }, label),
+      el('span', { class: 'ab-name' },
+        el('span', { class: 'ab-name-full' }, label),
+        el('span', { class: 'ab-name-short', 'aria-hidden': 'true' }, short)),
       controlEl,
       el('div',  { class: 'ab-vsep' }),
       el('div',  { class: 'ab-derived' },
@@ -6602,7 +6679,7 @@ function buildStatsStep(st, goMech) {
     infoEl.append(span);
   });
 
-  return el('div', { class: 'mech-step-body' },
+  return el('div', { class: 'mech-step-body is-stats' },
     el('div', { class: 'mech-stats-title-row' },
       el('h2', { class: 'mech-step-title' }, 'Характеристики'),
       infoEl,
@@ -7596,7 +7673,7 @@ function ritualRuleText(className) {
   return null;
 }
 
-function buildSpellsStep(st, goMech) {
+function buildSpellsStep(st, goMech, collapsedGroups = new Set()) {
   // Тексты «Ритуальное колдовство» — из rules_levels.js (ленивая загрузка; после неё шаг перерисуется)
   if (!_rulesLevels) import('../data/rules_levels.js').then(m => { _rulesLevels = m.RULES_LEVELS; rebuild(); }).catch(() => {});
   const { res, picks } = spellState(st);
@@ -7611,13 +7688,15 @@ function buildSpellsStep(st, goMech) {
     scheduleSave(st);
     const wrap = document.querySelector('.mech-spell-wrap');
     if (!wrap) return;
-    const top = wrap.scrollTop;
-    const next = buildSpellsStep(st, goMech);
+    const pageScroll = matchMedia('(max-width: 600px)').matches;
+    const top = pageScroll ? window.scrollY : wrap.scrollTop;
+    const next = buildSpellsStep(st, goMech, collapsedGroups);
     wrap.replaceWith(next);
-    next.scrollTop = top;
+    if (pageScroll) window.scrollTo(0, top);
+    else next.scrollTop = top;
     if (focusSearch) {
       const inp = next.querySelector('.mech-spell-search');
-      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      if (inp) { inp.focus({ preventScroll: true }); inp.setSelectionRange(inp.value.length, inp.value.length); }
     }
   }
 
@@ -7651,6 +7730,22 @@ function buildSpellsStep(st, goMech) {
   }
 
   // ── Группа выбора
+  const spellGroupId = group => 'spl-' + group.key.replace(/[^\w-]/g, '_');
+  function spellGroup(group, count, done, ...content) {
+    const disclosure = el('details', { class: 'spl-group spl-group-disclosure', id: spellGroupId(group),
+      ...(!collapsedGroups.has(group.key) ? { open: '' } : {}) },
+      el('summary', { class: 'spl-group-hd' },
+        el('span', { class: 'spl-group-title' }, group.title),
+        el('span', { class: 'spl-count' + (done ? ' is-done' : '') }, count)),
+      el('div', { class: 'spl-group-content' }, ...content));
+    disclosure.addEventListener('toggle', () => {
+      if (!disclosure.isConnected) return;
+      if (disclosure.open) collapsedGroups.delete(group.key);
+      else collapsedGroups.add(group.key);
+    });
+    return disclosure;
+  }
+
   function choiceGroup(sec, g) {
     const cur = picks[g.key] || [];
     const need = groupNeed(g, picks, taken);
@@ -7677,11 +7772,7 @@ function buildSpellsStep(st, goMech) {
     let empty = null;
     if (!options.length) empty = g.fromGroup ? 'Сначала выберите заклинания в книгу.' : 'Нет доступных вариантов.';
     else if (!shown.length) empty = 'Ничего не найдено — сбросьте фильтр.';
-    return el('div', { class: 'spl-group', id: 'spl-' + g.key.replace(/[^\w-]/g, '_') },
-      el('div', { class: 'spl-group-hd' },
-        el('h4', { class: 'spl-group-title' }, `${g.title} — выберите ${g.count}`),
-        el('span', { class: 'spl-count' + (done ? ' is-done' : '') }, `${cur.length} / ${need}`),
-      ),
+    return spellGroup(g, `${cur.length} / ${need}`, done,
       g.formula ? el('p', { class: 'spl-hint' }, `Формула: ${g.formula}.`) : null,
       g.hint ? el('p', { class: 'spl-hint' }, g.hint) : null,
       empty ? el('p', { class: 'mech-spell-empty' }, empty) : el('div', { class: 'spl-grid' }, ...cards),
@@ -7689,11 +7780,7 @@ function buildSpellsStep(st, goMech) {
   }
 
   function fixedGroup(sec, g) {
-    return el('div', { class: 'spl-group' },
-      el('div', { class: 'spl-group-hd' },
-        el('h4', { class: 'spl-group-title' }, g.title),
-        el('span', { class: 'spl-count is-done' }, 'уже есть'),
-      ),
+    return spellGroup(g, 'уже есть', true,
       g.hint ? el('p', { class: 'spl-hint' }, g.hint) : null,
       el('div', { class: 'spl-grid' }, ...g.fixed.map(f => spellCard(f.spell, { fixedFrom: f.from, tags: f.note ? [f.note] : [], ritualTip: ['class', 'subclass'].includes(sec.type) ? ritualRuleText(className) : null }))),
     );
@@ -7786,7 +7873,13 @@ function buildSpellsStep(st, goMech) {
       const need = groupNeed(g, picks, taken), have = (picks[g.key] || []).length;
       return el('button', {
         class: 'mech-spell-counter-item spl-jump' + (have >= need ? ' is-done' : ''), type: 'button',
-        onClick: () => document.getElementById('spl-' + g.key.replace(/[^\w-]/g, '_'))?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+        onClick: () => {
+          const group = document.getElementById(spellGroupId(g));
+          if (!group) return;
+          collapsedGroups.delete(g.key);
+          group.open = true;
+          group.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        },
       }, `${s.type === 'class' ? '' : s.label.split(' — ').pop() + ': '}${g.title} ${have}/${need}`);
     }) : [el('span', { class: 'mech-spell-counter-item' }, missing.length
       ? 'Выберите класс, из списка которого черта даёт заклинания.'

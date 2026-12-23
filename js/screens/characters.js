@@ -267,16 +267,17 @@ export async function renderCharacters(container, router) {
   if (headerActions) {
     headerActions.innerHTML = '';
     headerActions.append(
-      el('button', { class: 'btn btn-primary btn-sm',
+      el('button', { class: 'btn btn-primary btn-sm', 'aria-label': 'Создать персонажа',
         onClick: () => router.navigate('/create'),
-      }, '＋ Создать'),
+      }, el('span', {}, el('span', { class: 'header-label-extra', 'aria-hidden': 'true' }, '＋ '), 'Создать')),
       el('a',{class:'btn btn-ghost btn-sm', href:'#/catalog'}, 'Справочник'),
       el('button',{class:'btn btn-ghost btn-sm', onClick:()=>importDialog(container,router)}, 'Импорт'),
-      el('button',{class:'btn btn-ghost btn-sm', onClick:()=>download(null,null,'herosummoner-all.json')},'Экспорт JSON'),
+      el('button',{class:'btn btn-ghost btn-sm', 'aria-label':'Экспорт JSON', onClick:()=>download(null,null,'herosummoner-all.json')},
+        el('span', {}, 'Экспорт', el('span',{class:'header-label-extra'}, ' JSON'))),
     );
   }
 
-  const wrap = el('div', { class: 'page-wrap' });
+  const wrap = el('div', { class: 'page-wrap character-gallery' });
 
   // ── Page header row ──
   wrap.append(
@@ -294,16 +295,20 @@ export async function renderCharacters(container, router) {
     const t = el('button', {
       class: `tab${_currentFilter === key ? ' is-active' : ''}`,
       'data-filter': key,
+      'aria-pressed': String(_currentFilter === key),
+      title: label,
       onClick: () => {
         _currentFilter = key;
-        document.querySelectorAll('.tab[data-filter]').forEach(b =>
-          b.classList.toggle('is-active', b.dataset.filter === key)
-        );
+        tabsEl.querySelectorAll('.tab[data-filter]').forEach(button => {
+          const active = button.dataset.filter === key;
+          button.classList.toggle('is-active', active);
+          button.setAttribute('aria-pressed', String(active));
+        });
         if (_grid) renderGrid(_grid, router);
       },
     },
-      el('span', { class: 'tab-icon' }, icon),
-      label,
+      el('span', { class: 'tab-icon', 'aria-hidden': 'true' }, icon),
+      el('span', { class: 'tab-full-label' }, label),
       el('span', { class: 'tab-count' }, String(counts[key] ?? 0)),
     );
     tabsEl.append(t);

@@ -33,7 +33,7 @@ export function spellComponentLabels(spell, { names = false, details = false } =
   ].filter(Boolean);
 }
 
-export function openSpellRules(spell, opener, { params, actions = [], showCatalog = true } = {}) {
+export function openSpellRules(spell, opener, { params, actions = [] } = {}) {
   const reaction = spellReaction(spell);
   const { dialog, body } = openRuleDialog(spell.name, opener);
   dialog.classList.add('is-spell-dialog');
@@ -58,15 +58,6 @@ export function openSpellRules(spell, opener, { params, actions = [], showCatalo
       ...(spell.higherLevels ? [heading('На больших уровнях'), ...paragraphs(spell.higherLevels)] : [])),
   );
   if (actions.length) body.append(el('div', { class: 'hs-spell-actions' }, ...actions));
-  if (showCatalog) {
-    body.append(el('button', { type: 'button', class: 'btn btn-sm btn-ghost',
-      onClick: async event => {
-        const button = event.currentTarget;
-        const { showSpellCompendium } = await import('./screens/compendium.js');
-        if (button.isConnected) showSpellCompendium(spell, button);
-      },
-    }, 'Запись в справочнике'));
-  }
   if (spell.sourceAbbr?.length || spell.url) {
     body.append(el('p', { class: 'cls-rules-src' },
       spell.sourceAbbr?.length ? 'Источник: ' + spell.sourceAbbr.join(', ') : null,

@@ -372,7 +372,16 @@ export async function renderSheet(container,router,{id}={}){
     const hpInput=(label,aria,style,apply)=>{const field=txt(aria,'');field.inputMode='text';field.placeholder='3+3+1';const run=()=>{const n=amount(field.value);if(n===null){toast('Введите число или выражение 3+3+1','error');return;}apply(n)};field.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();run()}});return E('div','hs-hp-input-row',el('label',{class:style,title:aria},label),field,b('✓',run,`hs-btn hs-hp-ok ${style}`,{'aria-label':label}));};
     const damage=n=>{const was=p.concentration;change(()=>P.damage(record,n));if(was&&record.hp.current>0&&n>0)toast(`Концентрация: спасбросок ТЕЛ со Сл ${Math.max(10,Math.floor(n/2))}`)};
     hpPanel.append(current,progress,E('div','hs-hp-fields',hpInput('Урон','Количество хитов','hs-danger',damage),hpInput('Лечение','Количество лечения','hs-positive',n=>change(()=>P.heal(record,n))),hpInput('Врем.','Временные хиты','hs-temp',n=>change(p=>p.tempHp=n===0?0:Math.max(p.tempHp,n)))),E('div','hs-hp-foot',b('−1',()=>damage(1)),b('+1',()=>change(()=>P.heal(record,1))),b(`Кости ${Math.max(0,lvl-p.usedHitDice)}/${lvl} ›`,()=>show('rest')),b('↶',undo,'hs-btn',undoRecord?{'aria-label':'Отменить последнее действие'}:{disabled:true,'aria-label':'Отменить последнее действие'})),hp.current===0?b(p.dead?'Персонаж погиб':p.stable?'Стабилизирован':'Закончил ход на 0',()=>show('death'),'hs-btn hs-danger'):document.createDocumentFragment());
-    const nav=E('nav','hs-nav hs-mobile-nav',...Object.entries({fight:'Бой',magic:'Заклинания',feats:'Умения',skills:'Навыки'}).map(([key,label])=>b(label,()=>{mobile=key;if(key==='fight')actionTab='weapons';if(key==='magic')actionTab='magic';render()},`hs-tab ${mobile===key?'active':''}`,{'data-mobile':key,'aria-pressed':String(mobile===key)})));
+    const nav=E('nav','hs-nav hs-mobile-nav',...Object.entries({fight:'Бой',magic:'Заклинания',feats:'Умения',skills:'Навыки'}).map(([key,label])=>b(label,()=>{
+      mobile=key;
+      if(key==='fight')actionTab='weapons';
+      if(key==='magic')actionTab='magic';
+      render();
+      if(matchMedia('(max-width:374px)').matches) {
+        const panel=key==='skills'?'sheet-skills':key==='feats'?'sheet-center':'sheet-right';
+        container.querySelector(`[data-testid="${panel}"]`)?.scrollIntoView({block:'start'});
+      }
+    },`hs-tab ${mobile===key?'active':''}`,{'data-mobile':key,'aria-pressed':String(mobile===key)})));
     const rollSelector=()=>{const mode=select('Режим броска',[['normal','Обычный'],['adv','Преимущество'],['dis','Помеха']],rollMode);mode.addEventListener('change',()=>{rollMode=mode.value;for(const other of container.querySelectorAll('select[aria-label=\"Режим броска\"]'))other.value=rollMode});return mode};
     const custom=txt('2к6+3','1к20');const roller=card('Кубики',row(rollSelector(),...[4,6,8,10,12,20,100].map(n=>b(`к${n}`,()=>displayRoll(`к${n}`,P.rollDice(`1d${n}`))))),row(custom,b('Бросить',()=>{const r=P.rollDice(custom.value);if(r)displayRoll(custom.value,r);else toast('Формат: 2к6+3','error')})));
     let body=[],battle=[],ability=[],magic=[],feature=[],inventory=[],profileBody=[];

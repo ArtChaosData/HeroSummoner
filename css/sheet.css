@@ -218,6 +218,19 @@ body:has(.hs-sheet) .app-header{display:none}
   .hs-roll-hint select{width:auto;max-width:155px}
 }
 @media(max-width:900px){.hs-header-actions>.hs-desktop-levelup{display:none}}
+@media (max-width: 374px) {
+  .main-content:has(.hs-sheet) { overflow-x: clip; }
+  .hs-sheet { height: auto; min-height: 100dvh; }
+  .hs-body.hs-workspace { display: flex; flex-direction: column; overflow: visible; flex: none; }
+  .hs-workspace > :is(.hs-center, .hs-right),
+  .hs-workspace .hs-skill-group { overflow: visible; padding-inline-end: 0; }
+  .hs-header-actions > .hs-btn:not([data-short]),
+  .hs-header-actions > .hs-btn[data-short]::after,
+  .hs-mobile-nav .hs-tab { font-size: 9.5px; }
+  .hs-header-actions > .hs-btn,
+  .hs-mobile-nav .hs-tab { padding-inline: 2px; white-space: nowrap; }
+  .hs-hp-foot > .hs-btn { padding-inline: 3px; font-size: 10px; white-space: nowrap; }
+}
 @media(max-width:900px){.hs-bag-behind-modal{display:none}}
 
 /* Match the creation review's surfaces while keeping the session controls close. */

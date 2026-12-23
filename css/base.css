@@ -77,6 +77,7 @@ body {
 }
 
 .logo-text-block { display: flex; flex-direction: column; }
+.logo-monogram { display: none; }
 
 .logo-name {
   font-family: var(--font-display);
@@ -327,7 +328,18 @@ body {
    RESPONSIVE
 ════════════════════════════════ */
 @media (max-width: 600px) {
-  .app-header { padding: 0 16px; }
+  .main-content { padding-top: 48px; }
+  .app-header { min-height: 36px; gap: 6px; padding: 0 8px; }
+  .app-header :is(.logo-mark, .logo-text-block) { display: none; }
+  .logo-monogram {
+    display: grid;
+    min-height: 28px;
+    place-items: center;
+    color: var(--gold-soft);
+    font: 700 16px/1 var(--font-display);
+  }
+  .header-actions { min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+  .header-actions > .btn { min-height: 28px; padding: 3px 5px; font-size: 11px; }
+  .header-label-extra { display: none; }
   .page-wrap  { padding: 24px 16px 80px; }
-  .logo-tagline { display: none; }
 }
