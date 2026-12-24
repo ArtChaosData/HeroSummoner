@@ -140,7 +140,7 @@ function buildCard(char, router) {
       el('button', { class: 'card-action action-open', 'data-tip': isDraft ? 'Редактировать' : 'Игры',
         onClick: e => { e.stopPropagation(); router.navigate(isDraft ? `/edit/${char.id}` : `/games/${char.id}`); },
       }, isDraft ? '✎' : '▶', el('span', {}, isDraft ? 'Редактировать' : 'Игры')),
-      el('button', { class: 'card-action action-del', 'data-tip': 'Удалить',
+      el('button', { class: 'card-action action-del', 'data-tip': 'Удалить', 'aria-label': 'Удалить персонажа',
         onClick: async e => {
           e.stopPropagation();
           const ok = await confirm(
@@ -155,7 +155,7 @@ function buildCard(char, router) {
             updateTabCounts();
           }
         },
-      }, '🗑'),
+      }, el('span', { class: 'card-trash-icon', 'aria-hidden': 'true' })),
     ),
   );
 
@@ -271,10 +271,12 @@ export async function renderCharacters(container, router) {
       el('button', { class: 'btn btn-primary btn-sm', 'aria-label': 'Создать персонажа',
         onClick: () => router.navigate('/create'),
       }, el('span', {}, el('span', { class: 'header-label-extra', 'aria-hidden': 'true' }, '＋ '), 'Создать')),
-      el('a',{class:'btn btn-ghost btn-sm', href:'#/catalog'}, 'Справочник'),
-      el('button',{class:'btn btn-ghost btn-sm', onClick:()=>importDialog(container,router)}, 'Импорт'),
-      el('button',{class:'btn btn-ghost btn-sm', 'aria-label':'Экспорт JSON', onClick:()=>download(null,null,'herosummoner-all.json')},
-        el('span', {}, 'Экспорт', el('span',{class:'header-label-extra'}, ' JSON'))),
+      el('button', {
+        type: 'button', class: 'btn btn-ghost btn-sm local-sync-button',
+        'aria-label': 'Локальная синхронизация', 'aria-haspopup': 'dialog',
+        onClick: () => localSyncDialog(container, router),
+      }, el('span', {class:'header-label-extra'}, 'Локальная синхронизация'),
+         el('span', {class:'local-sync-short'}, 'Локально')),
     );
   }
 
@@ -421,6 +423,26 @@ function select(options,value){const s=el('select',{style:'width:100%;padding:8p
 function actionRow(...buttons){return el('div',{style:'display:flex;flex-wrap:wrap;gap:8px;margin:12px 0'},...buttons);}
 function failure(e){toast(e?.message||String(e),'error');}
 async function download(id,gameId,file){try{downloadBlob(await DB.exportJSON(id,gameId),file);}catch(e){failure(e);}}
+function localSyncDialog(container, router) {
+  const d = formDialog('Локальная синхронизация');
+  d.classList.add('local-sync-dialog');
+  d.firstElementChild.id = 'local-sync-title';
+  d.setAttribute('aria-labelledby', 'local-sync-title');
+  const close = btn('×', () => d.close());
+  close.classList.add('btn-icon');
+  close.setAttribute('aria-label', 'Закрыть');
+  d.firstElementChild.before(close);
+  d.append(
+    el('p', {}, 'Перенесите всю библиотеку персонажей и игр через JSON-файл.'),
+    el('div', { class: 'local-sync-actions' },
+      btn('Импорт JSON', () => {
+        d.close();
+        importDialog(container, router);
+      }),
+      btn('Экспорт JSON', () => download(null, null, 'herosummoner-all.json')),
+    ),
+  );
+}
 function importDialog(container,router){
   const d=formDialog('Импорт JSON');const file=el('input',{type:'file',accept:'.json,application/json'});
   d.append(el('p',{},'Существующие персонажи не будут перезаписаны: совпадающие ID импортируются как независимые копии. Импортируются только корректные файлы HeroSummoner.'),field('Файл',file), actionRow(btn('Отмена',()=>d.close()),btn('Импортировать',async()=>{try{if(!file.files[0])throw Error('Выберите файл.');if(file.files[0].size>50*1024*1024)throw Error('Максимальный объём файла — 50 МБ.');const json=await file.files[0].text();let n;

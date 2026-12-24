@@ -1,13 +1,18 @@
 /** IndexedDB storage v6. Isolated from the legacy project. Writes resolve only after commit. */
 import { normalizeCharacter, makeGame, projectGame, updateGame, validateImport, avoidCollisions, exportPayload, newId } from './games.js';
-const DB_NAME='HeroSummonerMVP', DB_VERSION=1;
+const DB_NAME='HeroSummonerMVP', DB_VERSION=2;
 let connection;
 function openDB(){
   if(!connection) connection=new Promise((resolve,reject)=>{
     const req=indexedDB.open(DB_NAME,DB_VERSION);
     req.onerror=()=>reject(req.error);
     req.onblocked=()=>reject(Error('Закройте другие вкладки HeroSummoner и повторите.'));
-    req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains('characters'))req.result.createObjectStore('characters',{keyPath:'id'});};
+    req.onupgradeneeded=()=>{
+      const db=req.result;
+      if(!db.objectStoreNames.contains('characters'))db.createObjectStore('characters',{keyPath:'id'});
+      // Preserve the version 2 database created by earlier local builds.
+      if(!db.objectStoreNames.contains('metadata'))db.createObjectStore('metadata');
+    };
     req.onsuccess=()=>{const db=req.result;db.onversionchange=()=>{db.close();connection=null;};resolve(db);};
   }).catch(e=>{connection=null;throw e;});
   return connection;

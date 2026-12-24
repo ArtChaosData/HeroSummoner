@@ -5,7 +5,6 @@ import { Router }           from './router.js';
 import { DB } from './db.js';
 import { renderCharacters, renderGames } from './screens/characters.js';
 import { renderCreateNew }  from './screens/create-new.js';
-import { renderCompendium } from './screens/compendium.js';
 import { renderSheet }      from './screens/sheet.js';
 
 const main   = document.getElementById('main');
@@ -13,9 +12,6 @@ const router = new Router();
 
 router
   .on('/',           ()       => renderCharacters(main, router))
-  .on('/catalog', () => renderCompendium(main))
-  .on('/catalog/:kind', params => renderCompendium(main, params.kind))
-  .on('/catalog/:kind/:id', params => renderCompendium(main, params.kind, params.id))
   .on('/create',              () => renderCreateNew(main, router, 'landing'))
   .on('/create/concept',      () => renderCreateNew(main, router, 'concept'))
   .on('/create/mechanics',    () => renderCreateNew(main, router, 'mechanics'))
