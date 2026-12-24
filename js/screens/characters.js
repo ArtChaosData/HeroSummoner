@@ -7,6 +7,7 @@ import { el, toast, hpClass, initials, classColor, confirm, downloadBlob, heroEx
 // MVP: JSON import/export restored; PDF remains out of scope.
 import { legacyView } from '../character.js';
 import { projectGame } from '../games.js';
+import { openCharacterExport } from '../character-export.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -451,7 +452,7 @@ export async function renderGames(container,router,{id}={}){
   const char=await DB.get(id);if(!char||char._characterId){container.append(el('div',{class:'page-wrap'},'Персонаж не найден.',btn('К списку',()=>router.navigate('/'))));return;}
   if(char.status==='draft'){router.navigate(`/edit/${id}`);return;}
   const refresh=()=>renderGames(container,router,{id}),wrap=el('div',{class:'page-wrap'});
-  wrap.append(actionRow(btn('← Персонажи',()=>router.navigate('/'))),el('h1',{class:'page-title'},char.name),el('p',{},'Игры персонажа'), actionRow(btn('＋ Новая игра',()=>gameDialog(char,refresh,router),true),btn('Имя / портрет / биография',()=>identityDialog(char,refresh)),btn('Экспорт персонажа',()=>download(id,null,heroExportFilename(char.name)))));
+  wrap.append(actionRow(btn('← Персонажи',()=>router.navigate('/'))),el('h1',{class:'page-title'},char.name),el('p',{},'Игры персонажа'), actionRow(btn('＋ Новая игра',()=>gameDialog(char,refresh,router),true),btn('Имя / портрет / биография',()=>identityDialog(char,refresh)),btn('Экспорт персонажа',()=>openCharacterExport(id))));
   const list=el('div',{class:'char-grid'});
   for(const game of char.games){const p=projectGame(char,game),v=legacyView(p),dead=p.play?.dead===true;const card=el('article',{class:'char-card',style:'padding:16px;cursor:default;display:flex;flex-direction:column;gap:8px'},el('h2',{style:'margin:0;font-size:1.2rem'},game.name),el('p',{},`${game.type==='oneshot'?'Ваншот':'Кампания'} · Вехи`),el('p',{},`${v.class||'Персонаж'} · уровень ${v.level}`),el('p',{},dead?'Персонаж погиб':`${v.hp} / ${v.maxHp} хитов`),actionRow(btn('Открыть',()=>router.navigate(`/sheet/${game.id}`),true),btn('Редактировать',()=>gameDialog(char,refresh,router,game)),btn('Экспорт игры',()=>download(id,game.id,heroExportFilename(char.name, game.name ?? 'Игра')))));if(char.games.length>1)card.append(btn('Удалить игру',async()=>{if(await confirm('Удалить игру?',`«${game.name}» будет удалена навсегда.`)){try{await DB.deleteGame(id,game.id);refresh();}catch(e){failure(e);}}}));list.append(card);}
   wrap.append(list);container.append(wrap);

@@ -139,13 +139,19 @@ const KIT_TEXT_NOM = {
 };
 const kitTextName = t => KIT_TEXT_NOM[t] || (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 
-export function kitContentRows(kit, kitQty = 1, { rules, profs, openItem } = {}) {
+export function kitContents(kit, kitQty = 1) {
   if (!kit || kit.category !== 'kit' || !Array.isArray(kit.contents)) return [];
   return kit.contents.map(c => {
     const it = c.id ? itemById(c.id) : null;
     const n = (c.qty || 1) * (kitQty || 1);
     const w = it?.weightLb != null ? it.weightLb * n : null;
     const name = it ? it.name : kitTextName(c.text);
+    return { it, n, w, name };
+  });
+}
+
+export function kitContentRows(kit, kitQty = 1, { rules, profs, openItem } = {}) {
+  return kitContents(kit, kitQty).map(({it,n,w,name}) => {
     const label = openItem ? el('button', { type: 'button', class: 'eq-kit-link cls-rule-link', 'aria-haspopup': 'dialog',
       onClick: event => openItem(name, it ? itemRuleNodes(it, { profs }) : [
         el('h2', { class: 'cls-rules-title' }, name),

@@ -46,12 +46,17 @@ function actionDamage(action, bonus) {
   return { formula: count + 'к' + faces + modifier, damageType };
 }
 
-function actionEntry(action, rollAttack, rollDamage) {
+export function companionActionInfo(action) {
   const bonus = action.rangerBonus || 0;
   const attackBonus = Number.isFinite(action.attack) ? action.attack + bonus : null;
   const attack = attackBonus == null ? '' : signed(attackBonus);
   const { formula, damageType } = actionDamage(action, bonus);
   const damage = formula ? [formula, damageType].filter(Boolean).join(' · ') : '';
+  return { attack, attackBonus, formula, damageType, damage };
+}
+
+function actionEntry(action, rollAttack, rollDamage) {
+  const { attack, attackBonus, formula, damageType, damage } = companionActionInfo(action);
   if (!attack && !damage) return entry(action.name, action.text);
   const attackButton = rollAttack && attack ? button('Атака', event => rollAttack(action.name, attackBonus, event), {
     class: 'hs-btn hs-primary', 'aria-label': 'Бросок атаки — ' + action.name, 'data-companion-roll': 'attack'
@@ -79,6 +84,21 @@ const proficiency = ([name, value]) => {
   return [skills[key.toLowerCase()] || key, signed(value)];
 };
 
+export function companionFacts(stats, spirit) {
+  const properties = [['damage_vulnerabilities', 'Уязвимости'], ['damage_resistances', 'Сопротивления'], ['damage_immunities', 'Иммунитет к урону'], ['condition_immunities', 'Иммунитет к состояниям']];
+  return {
+    meta: [sizes[stats.size] || stats.size, spirit || types[stats.type], stats.cr == null ? null : `ПО ${fractionalCr[stats.cr] || stats.cr}`, stats.source].filter(Boolean).join(' · '),
+    movement: Object.entries(stats.speed || {}).filter(([,value])=>parseFloat(value)>0).map(([key,value])=>[speeds[key] || key, feet(value)]),
+    senses: Object.entries(stats.senses || {}).map(([name,value])=>[senses[name] || name, feet(value)]),
+    languages: stats.languages ? feet(stats.languages.replace(/\bCommon\b/g, 'Общий').replace(/\btelepathy\b/g, 'телепатия')) : '',
+    properties: properties.filter(([key])=>stats[key]?.length).map(([key,title])=>[title, stats[key].map(item=>{
+      const token = typeof item === 'string' ? item : item?.index;
+      return conditions[token] || damageTypes[token] || token;
+    }).filter(Boolean).join(', ')]),
+    profs: (stats.profs || []).map(proficiency),
+  };
+}
+
 export function companionStatBlock(stats, spirit, { showHp = true, rollHintId, rollCheck, rollAttack, rollDamage } = {}) {
   const abilityTiles = abilities.map(([key, name], i) => {
     const value = stats.stats[i];
@@ -94,25 +114,22 @@ export function companionStatBlock(stats, spirit, { showHp = true, rollHintId, r
       el('strong', { class: 'hs-companion-modifier', 'aria-label': 'Модификатор ' + name }, signed(modifier)),
       el('span', { class: 'hs-companion-score', 'aria-label': 'Значение ' + name }, String(value)));
   });
-  const profs = (stats.profs || []).map(proficiency);
-  const properties = [['damage_vulnerabilities', 'Уязвимости'], ['damage_resistances', 'Сопротивления'], ['damage_immunities', 'Иммунитет к урону'], ['condition_immunities', 'Иммунитет к состояниям']];
+  const facts = companionFacts(stats, spirit);
+  const { profs } = facts;
   return el('div', { class: 'hs-companion-stats' },
-    el('p', { class: 'hs-muted hs-companion-meta' }, [sizes[stats.size] || stats.size, spirit || types[stats.type], stats.cr == null ? null : `ПО ${fractionalCr[stats.cr] || stats.cr}`, stats.source].filter(Boolean).join(' · ')),
+    el('p', { class: 'hs-muted hs-companion-meta' }, facts.meta),
     el('div', { class: 'hs-companion-overview' },
       section('Защита и скорость', [el('dl', { class: 'hs-companion-move' },
         ...[['КД', String(stats.ac)], ...(showHp ? [['Хиты', String(stats.hp)]] : []),
-          ...Object.entries(stats.speed).filter(([, value]) => parseFloat(value) > 0).map(([key,value]) => [speeds[key] || key, feet(value)])]
+          ...facts.movement]
           .map(([label, value]) => el('div', {}, el('dt', {}, label), el('dd', {}, value)) ))]),
       section('Характеристики', [el('div', { class: 'hs-companion-abilities' }, ...abilityTiles),
         rollCheck ? el('p', { class: 'hs-muted hs-companion-roll-hint', id: rollHintId },
           'Shift — преимущество · Alt — помеха') : null])),
     el('div', { class: 'hs-companion-detail-grid' },
-      ...Object.entries(stats.senses || {}).map(([name,value]) => phrase(senses[name] || name, feet(value))),
-      stats.languages ? phrase('Языки', feet(stats.languages.replace(/\bCommon\b/g, 'Общий').replace(/\btelepathy\b/g, 'телепатия'))) : null,
-      ...properties.map(([key, title]) => stats[key]?.length ? phrase(title, stats[key].map(item => {
-        const token = typeof item === 'string' ? item : item?.index;
-        return conditions[token] || damageTypes[token] || token;
-      }).filter(Boolean).join(', ')) : null),
+      ...facts.senses.map(([label,value])=>phrase(label,value)),
+      facts.languages ? phrase('Языки', facts.languages) : null,
+      ...facts.properties.map(([label,value])=>phrase(label,value)),
       profs.length === 1 ? phrase('Владение', profs[0].join(' ')) : null),
     profs.length > 1 ? section('Владения', [el('div', { class: 'hs-companion-detail-grid' }, ...profs.map(([label,value]) => phrase(label,value)))]) : null,
     section('Черты', stats.traits.map(([name, text]) => entry(name, text))),

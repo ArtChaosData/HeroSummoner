@@ -73,13 +73,13 @@ export function classSlug(className = '') {
 }
 
 /** Make a portable filename for a character or one of its game branches. */
-export function heroExportFilename(characterName, gameName) {
+export function heroExportFilename(characterName, gameName, format = 'json') {
   const clean = (name, fallback) => String(name ?? '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
     .replace(/\s+/gu, ' ').trim().slice(0, 80).replace(/[. ]+$/u, '') || fallback;
   const parts = ['HeroSummoner', clean(characterName, 'Персонаж')];
   if (gameName !== undefined) parts.push(clean(gameName, 'Игра'));
-  return parts.join(' - ') + '.json';
+  return parts.join(' - ') + (format === 'pdf' ? '.pdf' : '.json');
 }
 
 /** Download a Blob as a file. */

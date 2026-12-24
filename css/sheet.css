@@ -466,6 +466,72 @@ body:has(.hs-sheet) .app-header{display:none}
 .hs-resource-strip .hs-btn,
 .hs-header-conditions :is(.hs-btn,.hs-tag) { min-height: 28px; padding-block: 4px; font-size: 12px; }
 .creation-rule-dialog.hs-compact-dialog { width: min(28rem, calc(100vw - 24px)); }
+.character-export-dialog .character-export-options,
+.character-export-dialog .character-export-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.character-export-dialog .character-export-options button[aria-pressed="true"] {
+  border-color: var(--accent, #7464ff);
+  color: var(--text-primary);
+}
+.character-export-game { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.character-export-game legend { padding: 0; margin-block-end: 6px; font-size: 13px; color: var(--text-secondary); }
+.character-export-games { display: grid; gap: 6px; max-block-size: min(200px, 32dvh); overflow-y: auto; }
+.character-export-game-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 42px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.character-export-game-option:hover { border-color: var(--border-3); }
+.character-export-game-option:has(:checked) { border-color: var(--accent); background: var(--accent-bg); }
+.character-export-game-option:has(:focus-visible) { outline: 1px solid var(--accent-soft); outline-offset: -2px; }
+.character-export-game-option input {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  inline-size: 14px;
+  block-size: 14px;
+  margin: 0;
+  border: 1px solid var(--text-muted);
+  border-radius: 50%;
+  color: var(--accent-soft);
+  cursor: inherit;
+}
+.character-export-game-option input:checked { border-color: currentColor; }
+.character-export-game-option input:checked::before {
+  content: '';
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (forced-colors: active) {
+  .character-export-game-option input { appearance: auto; }
+  .character-export-game-option input::before { content: none; }
+}
+.character-export-game-name { overflow-wrap: anywhere; }
+.character-export-game-level { font-size: 11px; white-space: nowrap; color: var(--text-secondary); }
+.character-export-layout label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.character-export-layout label:has(:checked) { border-color: var(--accent); background: var(--accent-bg); }
+.character-export-layout label input { margin: 0; accent-color: var(--accent); }
+.character-export-dialog [hidden] { display: none; }
+.character-export-dialog .character-export-status:empty { display: none; }
 .creation-rule-dialog.hs-conditions-dialog { max-height: 48dvh; }
 .hs-condition-options {
   display: grid;

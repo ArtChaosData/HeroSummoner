@@ -2,7 +2,7 @@
  * HeroSummoner — Service Worker
  * Strategy: network-first for app assets, offline fallback to local cache.
  */
-const CACHE = 'herosummoner-mvp-v89';
+const CACHE = 'herosummoner-mvp-v103';
 // All runtime assets are precached for offline play.
 const PRECACHE = [
   './',
@@ -10,6 +10,22 @@ const PRECACHE = [
   './manifest.json',
   './js/app.js',
   './js/character.js',
+  './js/character-export.js',
+  './js/character-pdf.js',
+  './js/character-print.js',
+  './js/character-sheet-template.js',
+  './js/character-sheet-layout.js',
+  './js/character-sheet-paint.js',
+  './css/character-sheet-print.css',
+  './js/character-features.js',
+  './js/pdf-common.js',
+  './js/vendor/pdf-lib.js',
+  './js/vendor/fontkit.js',
+  './assets/pdf/character-sheet.pdf',
+  './assets/pdf/Inter-Regular.ttf',
+  './assets/pdf/Inter-SemiBold.ttf',
+  './assets/pdf/Inter-Bold.ttf',
+  './assets/pdf/Philosopher-Bold.ttf',
   './js/db.js',
   './js/derive.js',
   './js/companions.js',
